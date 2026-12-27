@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    working-directory: WebApp
+
 jobs:
   test:
     name: test
@@ -21,8 +25,6 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: package-lock.json
 
       - name: Check lockfile
         id: lockfile
@@ -31,8 +33,17 @@ jobs:
             echo "has_lockfile=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_lockfile=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::package-lock.json not found; falling back to npm install for this run."
+            echo "::warning::WebApp/package-lock.json not found; falling back to npm install for this run."
           fi
+
+      - name: Restore npm cache (when lockfile exists)
+        if: steps.lockfile.outputs.has_lockfile == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-node-22-npm-${{ hashFiles('WebApp/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node-22-npm-
 
       - name: Install dependencies (with lockfile)
         if: steps.lockfile.outputs.has_lockfile == 'true'
