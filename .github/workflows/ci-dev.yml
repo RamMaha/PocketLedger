@@ -65,25 +65,21 @@ jobs:
       - name: Verify Next.js build
         run: npm run build
 
-  promote-to-staging:
-    name: promote-to-staging
+
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/Development'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Checkout full repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
       - name: Merge Development into Staging
-        working-directory: .
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin Staging Development
-          git checkout -B Staging origin/Staging
+          git checkout Staging
           git merge --ff-only origin/Development || git merge --no-ff origin/Development -m "chore: auto-promote Development to Staging"
           git push origin Staging
+          
