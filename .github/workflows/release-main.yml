@@ -1,0 +1,31 @@
+name: Promote Staging to Main
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release version tag (e.g., v1.0.0)'
+        required: true
+        type: string
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Promote Staging to main & tag release
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin Staging main --tags
+          git checkout -B main origin/main
+          git merge --ff-only origin/Staging || git merge --no-ff origin/Staging -m "release: ${{ inputs.release_tag }}"
+          git push origin main
+          git tag "${{ inputs.release_tag }}"
+          git push origin "${{ inputs.release_tag }}"
