@@ -74,22 +74,45 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write
+      pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Merge Development into Staging
+
+      - name: Create or update promotion PR to Staging
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
           git fetch origin Development Staging
-          git switch -C Staging origin/Staging
-          if git merge-base --is-ancestor origin/Development Staging; then
-            echo "Staging already contains Development; nothing to promote."
+
+          if git merge-base --is-ancestor origin/Development origin/Staging; then
+            echo "Staging already contains Development; no promotion PR needed."
             exit 0
           fi
+
+          BRANCH="chore/promote-dev-to-staging"
+          git switch -C "$BRANCH" origin/Staging
+
           if ! git merge --ff-only origin/Development; then
             git merge --no-ff origin/Development -m "chore: auto-promote Development to Staging"
           fi
-          git push origin Staging
+
+          git push --force-with-lease origin "$BRANCH"
+
+          EXISTING_PR=$(gh pr list --base Staging --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$EXISTING_PR" ]; then
+            gh pr create \
+              --base Staging \
+              --head "$BRANCH" \
+              --title "chore: promote Development to Staging" \
+              --body "Automated promotion PR created after \`test\` passed on \`Development\`."
+          else
+            echo "Updated existing PR #$EXISTING_PR for $BRANCH -> Staging."
+          fi
+
