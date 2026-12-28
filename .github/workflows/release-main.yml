@@ -1,4 +1,4 @@
-name: Promote Staging to Main & Deploy Production
+name: Promote Staging to Main
 
 on:
   workflow_dispatch:
@@ -9,14 +9,10 @@ on:
         type: string
 
 jobs:
-  promote-and-deploy:
+  promote:
     runs-on: ubuntu-latest
-    environment: production
     permissions:
       contents: write
-    env:
-      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
     steps:
       - name: Checkout full history
         uses: actions/checkout@v4
@@ -27,20 +23,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout main
+          git fetch origin Staging main --tags
+          git checkout -B main origin/main
           git merge --ff-only origin/Staging || git merge --no-ff origin/Staging -m "release: ${{ inputs.release_tag }}"
           git push origin main
           git tag "${{ inputs.release_tag }}"
           git push origin "${{ inputs.release_tag }}"
-
-      - name: Install Vercel CLI
-        run: npm install --global vercel@latest
-
-      - name: Pull Vercel Production Environment
-        run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
-
-      - name: Build Production Artifact (.vercel/output)
-        run: vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
-
-      - name: Deploy Prebuilt Artifact to Vercel Production
-        run: vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }}
