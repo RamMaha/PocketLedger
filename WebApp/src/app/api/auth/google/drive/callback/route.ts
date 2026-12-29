@@ -1,52 +1,65 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  encryptSession,
-  getAuthSessionFromCache,
-  SESSION_TTL_SEC,
+  attachSessionCookie,
+  getAuthSessionFromCookie,
   type CachedAuthSession,
 } from "@/lib/authCache";
-import { getRedis } from "@/lib/redis";
+import { DRIVE_STATE_COOKIE_NAME } from "../route";
 
-type SessionWithDriveRefresh = CachedAuthSession & {
-  providerRefreshToken?: string;
-};
+type SessionWithDriveRefresh = CachedAuthSession;
 
 export async function GET(req: NextRequest) {
   const origin = process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin;
   const code = req.nextUrl.searchParams.get("code");
   const state = req.nextUrl.searchParams.get("state");
 
-  if (!code || !state) {
-    return NextResponse.redirect(new URL("/expenses?drive=error", origin));
-  }
+  const rawCookie = req.cookies.get(DRIVE_STATE_COOKIE_NAME)?.value;
 
-  const redis = getRedis();
-  const stateKey = `oauth:drive_state:${state}`;
-  const rawState = await redis.get(stateKey);
-  await redis.del(stateKey);
-
-  if (!rawState) {
-    return NextResponse.redirect(new URL("/expenses?drive=expired", origin));
-  }
-
-  const { sid, returnTo } = JSON.parse(rawState) as {
-    sid: string;
-    returnTo: string;
+  const clearAndRedirect = (url: URL) => {
+    const res = NextResponse.redirect(url);
+    res.cookies.set(DRIVE_STATE_COOKIE_NAME, "", {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/api/auth/google/drive/callback",
+      maxAge: 0,
+    });
+    return res;
   };
 
-  const existing = (await getAuthSessionFromCache(
-    sid,
-  )) as SessionWithDriveRefresh | null;
+  if (!code || !state || !rawCookie) {
+    return clearAndRedirect(new URL("/expenses?drive=error", origin));
+  }
+
+  let parsedState: { state: string; returnTo: string; expMs: number };
+  try {
+    parsedState = JSON.parse(rawCookie) as {
+      state: string;
+      returnTo: string;
+      expMs: number;
+    };
+  } catch {
+    return clearAndRedirect(new URL("/expenses?drive=expired", origin));
+  }
+
+  if (
+    parsedState.state !== state ||
+    typeof parsedState.expMs !== "number" ||
+    Date.now() > parsedState.expMs
+  ) {
+    return clearAndRedirect(new URL("/expenses?drive=expired", origin));
+  }
+
+  const existing =
+    (await getAuthSessionFromCookie()) as SessionWithDriveRefresh | null;
   if (!existing) {
-    return NextResponse.redirect(new URL("/login", origin));
+    return clearAndRedirect(new URL("/login", origin));
   }
 
   const clientId = process.env.GOOGLE_WEB_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
   if (!clientId || !clientSecret) {
-    return NextResponse.redirect(
-      new URL("/expenses?drive=config_error", origin),
-    );
+    return clearAndRedirect(new URL("/expenses?drive=config_error", origin));
   }
 
   const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
@@ -62,9 +75,7 @@ export async function GET(req: NextRequest) {
   });
 
   if (!tokenRes.ok) {
-    return NextResponse.redirect(
-      new URL("/expenses?drive=token_error", origin),
-    );
+    return clearAndRedirect(new URL("/expenses?drive=token_error", origin));
   }
 
   const tokens = (await tokenRes.json()) as {
@@ -80,15 +91,10 @@ export async function GET(req: NextRequest) {
     providerRefreshToken: tokens.refresh_token || existing.providerRefreshToken,
   };
 
-  const ttl = await redis.ttl(`auth:sess:${sid}`);
-  await redis.set(
-    `auth:sess:${sid}`,
-    encryptSession(updated),
-    "EX",
-    ttl > 0 ? ttl : SESSION_TTL_SEC,
-  );
-
-  const target = new URL(returnTo || "/expenses", origin);
+  const target = new URL(parsedState.returnTo || "/expenses", origin);
   target.searchParams.set("drive", "connected");
-  return NextResponse.redirect(target);
+
+  const res = clearAndRedirect(target);
+  attachSessionCookie(res, updated);
+  return res;
 }

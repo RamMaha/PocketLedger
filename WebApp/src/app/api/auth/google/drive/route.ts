@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { checkServerSession } from "@/lib/sessionGuard";
-import { getRedis } from "@/lib/redis";
+
+export const DRIVE_STATE_COOKIE_NAME = "el_drive_state";
 
 function safeReturnTo(raw: string | null): string {
   if (raw && raw.startsWith("/") && !raw.startsWith("//") && raw !== "/login") {
@@ -28,14 +29,6 @@ export async function GET(req: NextRequest) {
   const state = crypto.randomBytes(24).toString("hex");
   const returnTo = safeReturnTo(req.nextUrl.searchParams.get("returnTo"));
 
-  const redis = getRedis();
-  await redis.set(
-    `oauth:drive_state:${state}`,
-    JSON.stringify({ sid: auth.sid, returnTo }),
-    "EX",
-    600,
-  );
-
   const redirectUri = `${origin}/api/auth/google/drive/callback`;
   const params = new URLSearchParams({
     client_id: clientId,
@@ -48,7 +41,21 @@ export async function GET(req: NextRequest) {
     state,
   });
 
-  return NextResponse.redirect(
+  const res = NextResponse.redirect(
     `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
   );
+
+  res.cookies.set(
+    DRIVE_STATE_COOKIE_NAME,
+    JSON.stringify({ state, returnTo, expMs: Date.now() + 600_000 }),
+    {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/api/auth/google/drive/callback",
+      maxAge: 600,
+    },
+  );
+
+  return res;
 }

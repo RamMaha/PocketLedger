@@ -18,7 +18,7 @@ export async function checkServerSession(): Promise<SessionCheckResult> {
     return { status: "missing" };
   }
 
-  const session = await getAuthSessionFromCache(sid);
+  const session = await getAuthSessionFromCache();
   if (!session) {
     return { status: "stale", sid };
   }

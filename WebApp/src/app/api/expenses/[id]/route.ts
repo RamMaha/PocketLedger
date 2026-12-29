@@ -6,7 +6,6 @@ import {
   uploadReceiptToUserDrive,
 } from "@/lib/driveReceipts";
 import { getValidDriveAccessToken } from "@/lib/googleDriveToken";
-import { getRedis } from "@/lib/redis";
 import {
   createServiceAccountSheetsClient,
   rowToExpense,
@@ -51,7 +50,7 @@ async function authenticate(req: NextRequest) {
     };
   }
 
-  const session = await getAuthSessionFromCache(sessionId);
+  const session = await getAuthSessionFromCache();
   if (!session?.userId) {
     return {
       error: NextResponse.json(
@@ -148,10 +147,7 @@ async function findExpenseRow(
   return null;
 }
 
-async function bumpRevisionAndInvalidateCache(
-  spreadsheetId: string,
-  userId: string,
-): Promise<string> {
+async function bumpRevision(spreadsheetId: string): Promise<string> {
   const sheets = createServiceAccountSheetsClient();
   const metaRes = await sheets.spreadsheets.values.get({
     spreadsheetId,
@@ -173,26 +169,6 @@ async function bumpRevisionAndInvalidateCache(
       values: [[nextRev, nowIso]],
     },
   });
-
-  const redis = getRedis();
-  await redis.del(`sheets:meta:rev:${spreadsheetId}`);
-
-  // Delete cached per-user revision entries without blocking on KEYS
-  let cursor = "0";
-  const prefix = `sheets:expenses:${spreadsheetId}:${userId}:rev:`;
-  do {
-    const [nextCursor, keys] = await redis.scan(
-      cursor,
-      "MATCH",
-      `${prefix}*`,
-      "COUNT",
-      100,
-    );
-    cursor = nextCursor;
-    if (keys.length > 0) {
-      await redis.del(...keys);
-    }
-  } while (cursor !== "0");
 
   return nextRev;
 }
@@ -278,7 +254,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       String(body.removeReceipt ?? "").toLowerCase() === "true";
 
     if (body.receipt) {
-      const driveAuth = await getValidDriveAccessToken(auth.sessionId);
+      const driveAuth = await getValidDriveAccessToken();
       if (!driveAuth.ok) {
         return NextResponse.json(
           {
@@ -325,10 +301,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       },
     });
 
-    const rev = await bumpRevisionAndInvalidateCache(
-      auth.spreadsheetId,
-      auth.session.userId,
-    );
+    const rev = await bumpRevision(auth.spreadsheetId);
 
     return NextResponse.json(
       {
@@ -385,10 +358,7 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
       },
     });
 
-    const rev = await bumpRevisionAndInvalidateCache(
-      auth.spreadsheetId,
-      auth.session.userId,
-    );
+    const rev = await bumpRevision(auth.spreadsheetId);
 
     return NextResponse.json(
       {

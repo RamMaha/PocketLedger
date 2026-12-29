@@ -2,13 +2,14 @@ name: SonarCloud analysis
 
 on:
   push:
-    branches: [ "Development" ]
+    branches: ["Development", "Staging", "main"]
   pull_request:
-    branches: [ "Development" ]
+    branches: ["Development", "Staging", "main"]
   workflow_dispatch:
 
 permissions:
-  pull-requests: read # allows SonarCloud to decorate PRs with analysis results
+  contents: read
+  pull-requests: read
 
 jobs:
   Analysis:
@@ -25,9 +26,9 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
-          args: |
+          args: >
             -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
             -Dsonar.organization=${{ vars.SONAR_ORGANIZATION }}
             -Dsonar.sources=WebApp/src
-            -Dsonar.exclusions=**/*.test.*,**/node_modules/**
+            -Dsonar.exclusions=**/*.test.*,**/*.spec.*,**/node_modules/**,WebApp/.next/**,WebApp/out/**
           projectBaseDir: .
