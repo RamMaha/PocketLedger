@@ -41,7 +41,7 @@ async function getAuthenticatedUserId(
 ): Promise<string | null> {
   const sessionId = req.cookies.get(SESSION_COOKIE_NAME)?.value;
   if (!sessionId) return null;
-  const session = await getAuthSessionFromCache(sessionId);
+  const session = await getAuthSessionFromCache();
   return session?.userId ?? null;
 }
 
