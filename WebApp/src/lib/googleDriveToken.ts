@@ -1,25 +1,21 @@
 import {
-  encryptSession,
-  getAuthSessionFromCache,
-  SESSION_TTL_SEC,
+  getAuthSessionFromCookie,
   type CachedAuthSession,
 } from "@/lib/authCache";
-import { getRedis } from "@/lib/redis";
 
-export type SessionWithDriveRefresh = CachedAuthSession & {
-  providerRefreshToken?: string;
-};
+export type SessionWithDriveRefresh = CachedAuthSession;
 
 export type DriveTokenResult =
-  | { ok: true; accessToken: string; session: SessionWithDriveRefresh }
+  | {
+      ok: true;
+      accessToken: string;
+      session: SessionWithDriveRefresh;
+      refreshedSession?: SessionWithDriveRefresh;
+    }
   | { ok: false; reason: "missing_token" | "reconsent_required" };
 
-export async function getValidDriveAccessToken(
-  sid: string,
-): Promise<DriveTokenResult> {
-  const session = (await getAuthSessionFromCache(
-    sid,
-  )) as SessionWithDriveRefresh | null;
+export async function getValidDriveAccessToken(): Promise<DriveTokenResult> {
+  const session = await getAuthSessionFromCookie();
 
   if (!session) {
     return { ok: false, reason: "missing_token" };
@@ -79,14 +75,10 @@ export async function getValidDriveAccessToken(
     providerExpiresAtMs: now + expiresInSec * 1000,
   };
 
-  const redis = getRedis();
-  const ttl = await redis.ttl(`auth:sess:${sid}`);
-  await redis.set(
-    `auth:sess:${sid}`,
-    encryptSession(updated),
-    "EX",
-    ttl > 0 ? ttl : SESSION_TTL_SEC,
-  );
-
-  return { ok: true, accessToken: data.access_token, session: updated };
+  return {
+    ok: true,
+    accessToken: data.access_token,
+    session: updated,
+    refreshedSession: updated,
+  };
 }

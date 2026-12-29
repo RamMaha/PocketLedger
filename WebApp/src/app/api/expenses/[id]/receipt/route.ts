@@ -10,6 +10,8 @@ import {
   uploadReceiptToUserDrive,
 } from "@/lib/driveReceipts";
 
+const DRIVE_AUTH_URL = "/api/auth/google/drive?returnTo=/expenses";
+
 function sanitizeFileName(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, "_") || "receipt";
 }
@@ -23,11 +25,13 @@ export async function POST(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const tokenRes = await getValidDriveAccessToken(auth.sid);
+  const tokenRes = await getValidDriveAccessToken();
   if (!tokenRes.ok) {
     return NextResponse.json(
       {
         error: "Connect Google Drive to upload receipts.",
+        code: "DRIVE_RECONSENT_REQUIRED",
+        authUrl: DRIVE_AUTH_URL,
         needsDriveReconnect: true,
         reason: tokenRes.reason,
       },
@@ -113,11 +117,13 @@ export async function GET(
     return NextResponse.json({ error: "Missing fileId" }, { status: 400 });
   }
 
-  const tokenRes = await getValidDriveAccessToken(auth.sid);
+  const tokenRes = await getValidDriveAccessToken();
   if (!tokenRes.ok) {
     return NextResponse.json(
       {
         error: "Connect Google Drive to view receipts.",
+        code: "DRIVE_RECONSENT_REQUIRED",
+        authUrl: DRIVE_AUTH_URL,
         needsDriveReconnect: true,
         reason: tokenRes.reason,
       },

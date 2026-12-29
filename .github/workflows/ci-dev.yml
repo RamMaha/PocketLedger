@@ -24,7 +24,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: "22"
 
       - name: Check lockfile
         id: lockfile
@@ -64,7 +64,6 @@ jobs:
 
       - name: Verify Next.js build
         run: npm run build
-
 
   promote-to-staging:
     needs: test
@@ -116,4 +115,3 @@ jobs:
           else
             echo "Updated existing PR #$EXISTING_PR for $BRANCH -> Staging."
           fi
-
