@@ -88,16 +88,32 @@ jobs:
             sleep "${poll_interval}"
           done
 
-          response=$(curl -fsS -u "${SONAR_TOKEN}:" -G \
+          # Try branch=Staging first; on Free plan, SonarCloud may return 403 for non-default branches
+          http_code=$(curl -sS -u "${SONAR_TOKEN}:" -G \
+            -o /tmp/qg.json -w "%{http_code}" \
             --data-urlencode "projectKey=${PROJECT_KEY}" \
             --data-urlencode "branch=Staging" \
             "https://sonarcloud.io/api/qualitygates/project_status")
 
-          status=$(echo "$response" | jq -r '.projectStatus.status // empty')
-          echo "SonarCloud Quality Gate status for Staging (${PROJECT_KEY}): ${status:-UNKNOWN}"
+          if [ "${http_code}" = "403" ]; then
+            echo "::warning::SonarCloud returned 403 for branch=Staging; falling back to default-branch Quality Gate."
+            http_code=$(curl -sS -u "${SONAR_TOKEN}:" -G \
+              -o /tmp/qg.json -w "%{http_code}" \
+              --data-urlencode "projectKey=${PROJECT_KEY}" \
+              "https://sonarcloud.io/api/qualitygates/project_status")
+          fi
+
+          if [ "${http_code}" -lt 200 ] || [ "${http_code}" -ge 300 ]; then
+            cat /tmp/qg.json || true
+            echo "::error::SonarCloud Quality Gate API failed (HTTP ${http_code})."
+            exit 1
+          fi
+
+          status=$(jq -r '.projectStatus.status // empty' /tmp/qg.json)
+          echo "SonarCloud Quality Gate status (${PROJECT_KEY}): ${status:-UNKNOWN}"
 
           if [ "$status" != "OK" ]; then
-            echo "$response" | jq .
+            jq . /tmp/qg.json
             echo "::error::SonarCloud Quality Gate did not pass (status=${status:-UNKNOWN}). Blocking promotion to main."
             exit 1
           fi
