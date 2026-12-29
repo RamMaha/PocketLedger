@@ -7,15 +7,11 @@ import {
   uploadReceiptToUserDrive,
 } from "@/lib/driveReceipts";
 import { getValidDriveAccessToken } from "@/lib/googleDriveToken";
-import { getRedis } from "@/lib/redis";
 import {
   createServiceAccountSheetsClient,
   rowToExpense,
   type ExpenseRecord,
 } from "@/lib/sheetsExpenses";
-
-const META_REV_CACHE_TTL_SEC = 5; // Shields meta!A2:B2 from 12s burst polling
-const USER_EXPENSES_CACHE_TTL_SEC = 300; // Keyed by rev, invalidated on write
 
 function computeUserEtag(
   userId: string,
@@ -47,43 +43,19 @@ function matchesIfNoneMatch(
 }
 
 async function getCurrentSheetRevision(spreadsheetId: string): Promise<string> {
-  const redis = getRedis();
-  const revCacheKey = `sheets:meta:rev:${spreadsheetId}`;
-
-  const cachedRev = await redis.get(revCacheKey);
-  if (cachedRev) {
-    return cachedRev;
-  }
-
   const sheets = createServiceAccountSheetsClient();
-  console.log("sheetId:", JSON.stringify(spreadsheetId));
   const metaRes = await sheets.spreadsheets.values.get({
     spreadsheetId,
     range: "meta!A2:B2",
   });
 
-  const rev = String(metaRes.data.values?.[0]?.[0] ?? "0").trim() || "0";
-  await redis.set(revCacheKey, rev, "EX", META_REV_CACHE_TTL_SEC);
-  return rev;
+  return String(metaRes.data.values?.[0]?.[0] ?? "0").trim() || "0";
 }
 
 async function getUserExpensesByRevision(
   spreadsheetId: string,
   userId: string,
-  rev: string,
 ): Promise<ExpenseRecord[]> {
-  const redis = getRedis();
-  const cacheKey = `sheets:expenses:${spreadsheetId}:${userId}:rev:${rev}`;
-
-  const cachedJson = await redis.get(cacheKey);
-  if (cachedJson) {
-    try {
-      return JSON.parse(cachedJson) as ExpenseRecord[];
-    } catch {
-      await redis.del(cacheKey);
-    }
-  }
-
   const sheets = createServiceAccountSheetsClient();
   const rowsRes = await sheets.spreadsheets.values.get({
     spreadsheetId,
@@ -92,7 +64,7 @@ async function getUserExpensesByRevision(
 
   const rows = (rowsRes.data.values ?? []) as string[][];
 
-  const items = rows
+  return rows
     .filter((r) => r.length > 0 && r[0])
     .map(rowToExpense)
     .filter((item) => item.userId === userId && !item.deletedAt)
@@ -100,14 +72,6 @@ async function getUserExpensesByRevision(
       if (a.date !== b.date) return a.date < b.date ? 1 : -1;
       return a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0;
     });
-
-  await redis.set(
-    cacheKey,
-    JSON.stringify(items),
-    "EX",
-    USER_EXPENSES_CACHE_TTL_SEC,
-  );
-  return items;
 }
 
 export async function GET(req: NextRequest) {
@@ -116,12 +80,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const session = await getAuthSessionFromCache(sessionId);
-  console.log("auth session:", {
-    sessionId: sessionId.slice(0, 8) + "...",
-    userId: session?.userId,
-    email: (session as { email?: string } | null)?.email,
-  });
+  const session = await getAuthSessionFromCache();
   if (!session) {
     return NextResponse.json(
       { error: "Session expired or invalid" },
@@ -142,7 +101,6 @@ export async function GET(req: NextRequest) {
     const items = await getUserExpensesByRevision(
       spreadsheetId,
       session.userId,
-      rev,
     );
     const etag = computeUserEtag(session.userId, rev, items);
 
@@ -197,8 +155,6 @@ export async function GET(req: NextRequest) {
     );
   }
 }
-
-const IDEMPOTENCY_TTL_SEC = 60 * 60 * 24; // 24h
 
 function sanitizeSheetCell(value: string): string {
   const trimmed = value.trim();
@@ -257,7 +213,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const session = await getAuthSessionFromCache(sessionId);
+  const session = await getAuthSessionFromCache();
   if (!session) {
     return NextResponse.json(
       { error: "Session expired or invalid" },
@@ -271,19 +227,6 @@ export async function POST(req: NextRequest) {
       { error: "Server sheet configuration missing" },
       { status: 500 },
     );
-  }
-
-  const redis = getRedis();
-  const idempotencyKey = req.headers.get("idempotency-key")?.trim();
-  const idemCacheKey = idempotencyKey
-    ? `idem:expense:create:${session.userId}:${idempotencyKey}`
-    : null;
-
-  if (idemCacheKey) {
-    const cached = await redis.get(idemCacheKey);
-    if (cached) {
-      return NextResponse.json(JSON.parse(cached), { status: 200 });
-    }
   }
 
   let body: CreateExpenseBody;
@@ -352,7 +295,7 @@ export async function POST(req: NextRequest) {
   let receiptName = "";
 
   if (body.receipt) {
-    const driveAuth = await getValidDriveAccessToken(sessionId);
+    const driveAuth = await getValidDriveAccessToken();
     if (!driveAuth.ok) {
       return NextResponse.json(
         {
@@ -386,7 +329,6 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Column order must match your rowToExpense() mapping in @/lib/sheetsExpenses
   const newRow = [
     id, // A: id
     session.userId, // B: userId
@@ -409,7 +351,6 @@ export async function POST(req: NextRequest) {
   try {
     const sheets = createServiceAccountSheetsClient();
 
-    // 1. Append the new expense row
     await sheets.spreadsheets.values.append({
       spreadsheetId,
       range: "expenses!A:P",
@@ -420,7 +361,6 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // 2. Bump meta!A2:B2 revision so all clients invalidate ETag / 304 cache
     const metaRes = await sheets.spreadsheets.values.get({
       spreadsheetId,
       range: "meta!A2:B2",
@@ -437,27 +377,13 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // 3. Invalidate cached rev and prior user expenses cache
-    await redis.del(
-      `sheets:meta:rev:${spreadsheetId}`,
-      `sheets:expenses:${spreadsheetId}:${session.userId}:rev:${currentRev}`,
+    return NextResponse.json(
+      {
+        rev: nextRev,
+        item: rowToExpense(newRow),
+      },
+      { status: 201 },
     );
-
-    const responsePayload = {
-      rev: nextRev,
-      item: rowToExpense(newRow),
-    };
-
-    if (idemCacheKey) {
-      await redis.set(
-        idemCacheKey,
-        JSON.stringify(responsePayload),
-        "EX",
-        IDEMPOTENCY_TTL_SEC,
-      );
-    }
-
-    return NextResponse.json(responsePayload, { status: 201 });
   } catch (err) {
     console.error("POST /api/expenses failed:", err);
     return NextResponse.json(

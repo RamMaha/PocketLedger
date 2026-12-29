@@ -2,11 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { verifyGoogleIdToken } from "@/lib/googleAuth";
 import {
-  deleteAuthSessionFromCache,
-  getAuthSessionFromCache,
-  saveAuthSessionToCache,
-  SESSION_COOKIE_NAME,
+  attachSessionCookie,
+  clearSessionCookie,
+  getAuthSessionFromCookie,
   SESSION_TTL_SEC,
+  type CachedAuthSession,
 } from "@/lib/authCache";
 
 const CreateSessionSchema = z
@@ -58,14 +58,27 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const sessionId = await saveAuthSessionToCache({
+  const existing = await getAuthSessionFromCookie();
+  const payload: CachedAuthSession = {
     userId: profile.userId,
     email: profile.email,
     name: profile.name,
     picture: profile.picture,
     googleIdTokenExpMs: profile.expMs,
+    providerAccessToken:
+      existing?.userId === profile.userId
+        ? existing.providerAccessToken
+        : undefined,
+    providerExpiresAtMs:
+      existing?.userId === profile.userId
+        ? existing.providerExpiresAtMs
+        : undefined,
+    providerRefreshToken:
+      existing?.userId === profile.userId
+        ? existing.providerRefreshToken
+        : undefined,
     createdAtMs: Date.now(),
-  });
+  };
 
   const res = NextResponse.json({
     authenticated: true,
@@ -77,24 +90,12 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  res.cookies.set(SESSION_COOKIE_NAME, sessionId, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: SESSION_TTL_SEC,
-  });
-
+  attachSessionCookie(res, payload, SESSION_TTL_SEC);
   return res;
 }
 
-export async function GET(req: NextRequest) {
-  const sessionId = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  if (!sessionId) {
-    return NextResponse.json({ authenticated: false }, { status: 401 });
-  }
-
-  const session = await getAuthSessionFromCache(sessionId);
+export async function GET() {
+  const session = await getAuthSessionFromCookie();
   if (!session) {
     return NextResponse.json({ authenticated: false }, { status: 401 });
   }
@@ -110,19 +111,8 @@ export async function GET(req: NextRequest) {
   });
 }
 
-export async function DELETE(req: NextRequest) {
-  const sessionId = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  if (sessionId) {
-    await deleteAuthSessionFromCache(sessionId);
-  }
-
+export async function DELETE() {
   const res = NextResponse.json({ authenticated: false });
-  res.cookies.set(SESSION_COOKIE_NAME, "", {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: 0,
-  });
+  clearSessionCookie(res);
   return res;
 }

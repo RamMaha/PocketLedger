@@ -138,7 +138,7 @@ function TrashIcon() {
     >
       <path
         fillRule="evenodd"
-        d="M8.75 1A2.75 2.75 0 0 0 6 3.75v.443c-.795.077-1.584.176-2.365.298a.75.75 0 1 0 .23 1.482l.149-.022.841 10.518A2.75 2.75 0 0 0 7.596 19h4.807a2.75 2.75 0 0 0 2.742-2.53l.841-10.52.149.023a.75.75 0 0 0 .23-1.482A41.03 41.03 0 0 0 14 4.193V3.75A2.75 2.75 0 0 0 11.25 1h-2.5ZM10 4c.84 0 1.673.025 2.5.075V3.75c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25 1.25v.325C8.327 4.025 9.16 4 10 4ZM8.58 7.72a.75.75 0 0 0-1.5.06l.3 7.5a.75.75 0 1 0 1.5-.06l-.3-7.5Zm4.34.06a.75.75 0 1 0-1.5-.06l-.3 7.5a.75.75 0 1 0 1.5.06l.3-7.5Z"
+        d="M8.75 1A2.75 2.75 0 0 0 6 3.75v.443c-.795.077-1.584.176-2.365.298a.75.75 0 1 0 .23 1.482l.149-.022.841 10.518A2.75 2.75 0 0 0 7.596 19h4.807a2.75 2.75 0 0 0 2.742-2.53l.841-10.52.149.023a.75.75 0 0 0 .23-1.482A41.03 41.03 0 0 0 14 4.193V3.75A2.75 2.75 0 0 0 11.25 1h-2.5ZM10 4c.84 0 1.673.025 2.5.075V3.75c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25 1.25v.325C8.327 4.025 9.16 4 10 4ZM8.58 7.72a.75.75 0 0 0-1.5.06l.3 7.5a.75.75 0 1 0 1.5-.06l-.3-7.5Zm4.34.06a.75.75 0 1 0-1.5-.06l.3 7.5a.75.75 0 1 0 1.5.06l.3-7.5Z"
         clipRule="evenodd"
       />
     </svg>
@@ -235,6 +235,7 @@ export function ExpensesManager() {
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [driveAuthUrl, setDriveAuthUrl] = useState<string | null>(null);
 
   const clearSelectedReceiptFile = useCallback(() => {
     setReceiptFile(null);
@@ -253,6 +254,7 @@ export function ExpensesManager() {
     setExistingReceipt(null);
     setRemoveExistingReceipt(false);
     setFormError(null);
+    setDriveAuthUrl(null);
     setIsDragOver(false);
     setCategoryMenuOpen(false);
     setCategoryFilterText("");
@@ -352,7 +354,6 @@ export function ExpensesManager() {
       }
     };
 
-    // Seed canonical casing first, then add expense categories without overriding defaults
     for (const item of DEFAULT_CATEGORIES) addCategory(item, false);
     for (const item of expenses) addCategory(item.category, true);
 
@@ -430,6 +431,7 @@ export function ExpensesManager() {
   const applyReceiptFile = useCallback(
     (file: File | null) => {
       setFormError(null);
+      setDriveAuthUrl(null);
       if (!file) {
         clearSelectedReceiptFile();
         return;
@@ -453,6 +455,7 @@ export function ExpensesManager() {
 
   const openAddModal = () => {
     setFormError(null);
+    setDriveAuthUrl(null);
     setEditingExpense(null);
     setDateInput(getTodayIsoDate());
     setAmountInput("");
@@ -471,6 +474,7 @@ export function ExpensesManager() {
 
   const openEditModal = (expense: Expense) => {
     setFormError(null);
+    setDriveAuthUrl(null);
     setEditingExpense(expense);
     setDateInput(expense.date || getTodayIsoDate());
     setAmountInput(String(expense.amount ?? ""));
@@ -503,6 +507,7 @@ export function ExpensesManager() {
   const handleSaveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    setDriveAuthUrl(null);
 
     const amount = Number(amountInput);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateInput.trim())) {
@@ -562,8 +567,21 @@ export function ExpensesManager() {
         });
       }
 
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        code?: string;
+        authUrl?: string;
+      };
       if (!res.ok) {
+        if (res.status === 409 && body.code === "DRIVE_RECONSENT_REQUIRED") {
+          setDriveAuthUrl(
+            body.authUrl || "/api/auth/google/drive?returnTo=/expenses",
+          );
+          setFormError(
+            body.error ?? "Connect Google Drive to upload receipts.",
+          );
+          return;
+        }
         throw new Error(body.error ?? "Failed to save expense");
       }
 
@@ -684,18 +702,6 @@ export function ExpensesManager() {
                 </button>
               </div>
 
-              {/* <Link
-                href="/"
-                className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                Dashboard
-              </Link>
-              <Link
-                href="/income"
-                className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                Income
-              </Link> */}
               <button
                 type="button"
                 onClick={() => void loadExpenses(true)}
@@ -1024,8 +1030,16 @@ export function ExpensesManager() {
               className="space-y-5"
             >
               {formError && (
-                <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700">
-                  {formError}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700">
+                  <span>{formError}</span>
+                  {driveAuthUrl && (
+                    <a
+                      href={driveAuthUrl}
+                      className="shrink-0 rounded-lg bg-[#4b918d] px-3 py-1.5 font-semibold text-white hover:bg-[#3e7b77]"
+                    >
+                      Connect Google Drive
+                    </a>
+                  )}
                 </div>
               )}
 

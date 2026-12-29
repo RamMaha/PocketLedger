@@ -1,26 +1,21 @@
-import { cookies } from "next/headers";
+import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { Dashboard } from "@/components/Dashboard";
-import { getAuthSessionFromCache, SESSION_COOKIE_NAME } from "@/lib/authCache";
+import { checkServerSession } from "@/lib/sessionGuard";
 
 export const instant = false;
 
 export default async function HomePage() {
-  const cookieStore = await cookies();
-  const sid = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  await connection();
+  const check = await checkServerSession();
 
-  if (sid) {
-    const session = await getAuthSessionFromCache(sid);
-    if (session) {
-      return (
-        <Dashboard
-          userEmail={session.email}
-          userName={session.name}
-          expensesHref="/expenses"
-        />
-      );
-    }
+  if (check.status !== "authenticated") {
+    redirect("/login?next=/");
   }
 
-  redirect("/login?next=/");
+  return (
+    <main className="min-h-screen bg-slate-50/70 px-4 py-8 sm:px-6">
+      <Dashboard />
+    </main>
+  );
 }

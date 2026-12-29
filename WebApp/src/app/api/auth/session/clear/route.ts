@@ -7,7 +7,7 @@ import {
 export async function POST(req: NextRequest) {
   const sid = req.cookies.get(SESSION_COOKIE_NAME)?.value;
   if (sid) {
-    await deleteAuthSessionFromCache(sid).catch(() => {});
+    await deleteAuthSessionFromCache().catch(() => {});
   }
 
   const res = NextResponse.json({ cleared: true });
