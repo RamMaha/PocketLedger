@@ -1,10 +1,10 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthSessionFromCache, SESSION_COOKIE_NAME } from "@/lib/authCache";
 import { bumpSheetRevisionAndInvalidateCache } from "@/lib/sheetRevision";
 import { createServiceAccountSheetsClient } from "@/lib/sheetsExpenses";
 import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
 import type { IncomeEntry } from "@/lib/ledgerSummary";
+import { getSessionFromRequest } from "@/lib/requestAuth";
 
 const INCOME_TAB = process.env.GOOGLE_SHEET_INCOME_TAB || "income";
 
@@ -39,20 +39,10 @@ function rowToIncome(row: string[]): IncomeEntry {
 }
 
 async function authenticateIncome(req: NextRequest) {
-  const sessionId = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  if (!sessionId) {
+  const session = await getSessionFromRequest(req);
+  if (!session) {
     return {
       error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
-    };
-  }
-
-  const session = await getAuthSessionFromCache();
-  if (!session?.userId) {
-    return {
-      error: NextResponse.json(
-        { error: "Session expired or invalid" },
-        { status: 401 },
-      ),
     };
   }
 

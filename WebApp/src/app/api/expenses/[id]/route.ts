@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthSessionFromCache, SESSION_COOKIE_NAME } from "@/lib/authCache";
 import {
   ALLOWED_RECEIPT_MIME_TYPES,
   MAX_RECEIPT_BYTES,
@@ -12,6 +11,7 @@ import {
   type ExpenseRecord,
 } from "@/lib/sheetsExpenses";
 import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
+import { getSessionFromRequest } from "@/lib/requestAuth";
 
 const EXPENSES_RANGE = "expenses!A2:P";
 const META_RANGE = "meta!A2:B2";
@@ -44,20 +44,10 @@ function normalizeCell(value: unknown): string {
 }
 
 async function authenticate(req: NextRequest) {
-  const sessionId = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  if (!sessionId) {
+  const session = await getSessionFromRequest(req);
+  if (!session) {
     return {
       error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
-    };
-  }
-
-  const session = await getAuthSessionFromCache();
-  if (!session?.userId) {
-    return {
-      error: NextResponse.json(
-        { error: "Session expired or invalid" },
-        { status: 401 },
-      ),
     };
   }
 
@@ -72,18 +62,22 @@ async function authenticate(req: NextRequest) {
   }
 
   const access = await resolveLedgerAccess(session);
-  return { session, access, sessionId, spreadsheetId };
+  return { session, access, spreadsheetId };
 }
+
+type MultipartFormData = {
+  get(name: string): FormDataEntryValue | File | string | null;
+};
 
 async function parsePatchPayload(req: NextRequest): Promise<PatchExpenseBody> {
   const contentType = req.headers.get("content-type") ?? "";
   if (contentType.includes("multipart/form-data")) {
-    const formData = await req.formData();
+    const rawFormData = (await req.formData()) as unknown as MultipartFormData;
     const getString = (key: string): string | undefined => {
-      const val = formData.get(key);
+      const val = rawFormData.get(key);
       return typeof val === "string" ? val : undefined;
     };
-    const receiptEntry = formData.get("receipt");
+    const receiptEntry = rawFormData.get("receipt");
     const receipt =
       receiptEntry instanceof File && receiptEntry.size > 0
         ? receiptEntry
