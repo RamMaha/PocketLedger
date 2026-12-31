@@ -12,6 +12,7 @@ import {
   rowToExpense,
   type ExpenseRecord,
 } from "@/lib/sheetsExpenses";
+import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
 
 function computeUserEtag(
   userId: string,
@@ -97,12 +98,13 @@ export async function GET(req: NextRequest) {
   }
 
   try {
+    const access = await resolveLedgerAccess(session);
     const rev = await getCurrentSheetRevision(spreadsheetId);
     const items = await getUserExpensesByRevision(
       spreadsheetId,
-      session.userId,
+      access.ledgerUserId,
     );
-    const etag = computeUserEtag(session.userId, rev, items);
+    const etag = computeUserEtag(access.ledgerUserId, rev, items);
 
     if (matchesIfNoneMatch(req.headers.get("if-none-match"), etag)) {
       return new NextResponse(null, {
@@ -158,7 +160,6 @@ export async function GET(req: NextRequest) {
 
 function sanitizeSheetCell(value: string): string {
   const trimmed = value.trim();
-  // Prevent Google Sheets formula injection (=, +, -, @, tab, CR)
   if (/^[=+\-@\t\r]/.test(trimmed)) {
     return `'${trimmed}`;
   }
@@ -218,6 +219,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       { error: "Session expired or invalid" },
       { status: 401 },
+    );
+  }
+
+  const access = await resolveLedgerAccess(session);
+  if (!access.canEdit) {
+    return NextResponse.json(
+      { error: "View-only access. Cannot create expenses." },
+      { status: 403 },
     );
   }
 
@@ -289,6 +298,7 @@ export async function POST(req: NextRequest) {
 
   const id = crypto.randomUUID();
   const nowIso = new Date().toISOString();
+  const targetUserId = access.ledgerUserId;
 
   let receiptFileId = "";
   let receiptMimeType = "";
@@ -315,7 +325,7 @@ export async function POST(req: NextRequest) {
         fileName: body.receipt.name || `receipt-${id}`,
         mimeType: body.receipt.type,
         expenseId: id,
-        userId: session.userId,
+        userId: targetUserId,
       });
       receiptFileId = uploaded.fileId;
       receiptMimeType = uploaded.mimeType;
@@ -331,7 +341,7 @@ export async function POST(req: NextRequest) {
 
   const newRow = [
     id, // A: id
-    session.userId, // B: userId
+    targetUserId, // B: userId
     amount.toFixed(2), // C: amount
     currency, // D: currency
     category, // E: category
