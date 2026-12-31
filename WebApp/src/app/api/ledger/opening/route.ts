@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthSessionFromCache, SESSION_COOKIE_NAME } from "@/lib/authCache";
 import { bumpSheetRevisionAndInvalidateCache } from "@/lib/sheetRevision";
 import { createServiceAccountSheetsClient } from "@/lib/sheetsExpenses";
+import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
 import type { OpeningLedger } from "@/lib/ledgerSummary";
 
 const OPENING_TAB = process.env.GOOGLE_SHEET_OPENING_TAB || "opening_ledger";
@@ -25,38 +26,53 @@ function rowToOpening(row: string[]): OpeningLedger {
   };
 }
 
-async function getAuthenticatedUserId(
-  req: NextRequest,
-): Promise<string | null> {
+async function authenticateOpening(req: NextRequest) {
   const sessionId = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  if (!sessionId) return null;
-  const session = await getAuthSessionFromCache();
-  return session?.userId ?? null;
-}
+  if (!sessionId) {
+    return {
+      error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+    };
+  }
 
-export async function GET(req: NextRequest) {
-  const userId = await getAuthenticatedUserId(req);
-  if (!userId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const session = await getAuthSessionFromCache();
+  if (!session?.userId) {
+    return {
+      error: NextResponse.json(
+        { error: "Session expired or invalid" },
+        { status: 401 },
+      ),
+    };
   }
 
   const spreadsheetId = process.env.GOOGLE_SHEET_ID;
   if (!spreadsheetId) {
-    return NextResponse.json(
-      { error: "Server sheet configuration missing" },
-      { status: 500 },
-    );
+    return {
+      error: NextResponse.json(
+        { error: "Server sheet configuration missing" },
+        { status: 500 },
+      ),
+    };
   }
+
+  const access = await resolveLedgerAccess(session);
+  return { session, access, spreadsheetId };
+}
+
+export async function GET(req: NextRequest) {
+  const auth = await authenticateOpening(req);
+  if ("error" in auth) return auth.error;
 
   try {
     const sheets = createServiceAccountSheetsClient();
     const res = await sheets.spreadsheets.values.get({
-      spreadsheetId,
+      spreadsheetId: auth.spreadsheetId,
       range: `${OPENING_TAB}!A2:G`,
     });
 
     const rows = (res.data.values ?? []) as string[][];
-    const match = rows.find((row) => (row[0] ?? "").trim() === userId);
+    const match = rows.find(
+      (row) => (row[0] ?? "").trim() === auth.access.ledgerUserId,
+    );
 
     return NextResponse.json(
       { opening: match ? rowToOpening(match) : null },
@@ -72,16 +88,13 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PUT(req: NextRequest) {
-  const userId = await getAuthenticatedUserId(req);
-  if (!userId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await authenticateOpening(req);
+  if ("error" in auth) return auth.error;
 
-  const spreadsheetId = process.env.GOOGLE_SHEET_ID;
-  if (!spreadsheetId) {
+  if (!auth.access.canEdit) {
     return NextResponse.json(
-      { error: "Server sheet configuration missing" },
-      { status: 500 },
+      { error: "View-only access. Cannot update opening ledger." },
+      { status: 403 },
     );
   }
 
@@ -124,17 +137,18 @@ export async function PUT(req: NextRequest) {
   const currency =
     sanitizeCell(String(body.currency ?? "AED")).toUpperCase() || "AED";
   const nowIso = new Date().toISOString();
+  const targetUserId = auth.access.ledgerUserId;
 
   try {
     const sheets = createServiceAccountSheetsClient();
     const existingRes = await sheets.spreadsheets.values.get({
-      spreadsheetId,
+      spreadsheetId: auth.spreadsheetId,
       range: `${OPENING_TAB}!A:G`,
     });
 
     const rows = (existingRes.data.values ?? []) as string[][];
     const rowIndex = rows.findIndex(
-      (row, idx) => idx > 0 && (row[0] ?? "").trim() === userId,
+      (row, idx) => idx > 0 && (row[0] ?? "").trim() === targetUserId,
     );
 
     const createdAt =
@@ -143,7 +157,7 @@ export async function PUT(req: NextRequest) {
         : nowIso;
 
     const recordRow = [
-      userId,
+      targetUserId,
       openingDate,
       cashOpening.toFixed(2),
       bankOpening.toFixed(2),
@@ -155,14 +169,14 @@ export async function PUT(req: NextRequest) {
     if (rowIndex !== -1) {
       const rowNumber = rowIndex + 1;
       await sheets.spreadsheets.values.update({
-        spreadsheetId,
+        spreadsheetId: auth.spreadsheetId,
         range: `${OPENING_TAB}!A${rowNumber}:G${rowNumber}`,
         valueInputOption: "RAW",
         requestBody: { values: [recordRow] },
       });
     } else {
       await sheets.spreadsheets.values.append({
-        spreadsheetId,
+        spreadsheetId: auth.spreadsheetId,
         range: `${OPENING_TAB}!A:G`,
         valueInputOption: "RAW",
         insertDataOption: "INSERT_ROWS",
@@ -171,8 +185,8 @@ export async function PUT(req: NextRequest) {
     }
 
     const rev = await bumpSheetRevisionAndInvalidateCache({
-      spreadsheetId,
-      userId,
+      spreadsheetId: auth.spreadsheetId,
+      userId: targetUserId,
       sheets,
     });
 
