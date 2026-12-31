@@ -8,6 +8,10 @@ import {
   SESSION_TTL_SEC,
   type CachedAuthSession,
 } from "@/lib/authCache";
+import {
+  listAllPermissions,
+  resolveLedgerAccess,
+} from "@/lib/sheetsPermissions";
 
 const CreateSessionSchema = z
   .object({
@@ -43,19 +47,23 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const normalizedEmail = profile.email.toLowerCase();
   const allowlist = (process.env.ALLOWED_GOOGLE_EMAILS ?? "")
     .split(",")
     .map((v) => v.trim().toLowerCase())
     .filter(Boolean);
 
-  if (
-    allowlist.length > 0 &&
-    !allowlist.includes(profile.email.toLowerCase())
-  ) {
-    return NextResponse.json(
-      { error: "Account not authorized" },
-      { status: 403 },
+  if (allowlist.length > 0 && !allowlist.includes(normalizedEmail)) {
+    const permissions = await listAllPermissions().catch(() => []);
+    const isSharedMember = permissions.some(
+      (p) => p.memberEmail.toLowerCase() === normalizedEmail,
     );
+    if (!isSharedMember) {
+      return NextResponse.json(
+        { error: "Account not authorized" },
+        { status: 403 },
+      );
+    }
   }
 
   const existing = await getAuthSessionFromCookie();
@@ -80,6 +88,8 @@ export async function POST(req: NextRequest) {
     createdAtMs: Date.now(),
   };
 
+  const access = await resolveLedgerAccess(payload);
+
   const res = NextResponse.json({
     authenticated: true,
     user: {
@@ -88,6 +98,10 @@ export async function POST(req: NextRequest) {
       name: profile.name,
       picture: profile.picture,
     },
+    role: access.role,
+    canEdit: access.canEdit,
+    canManageMembers: access.canManageMembers,
+    ledgerUserId: access.ledgerUserId,
   });
 
   attachSessionCookie(res, payload, SESSION_TTL_SEC);
@@ -100,6 +114,8 @@ export async function GET() {
     return NextResponse.json({ authenticated: false }, { status: 401 });
   }
 
+  const access = await resolveLedgerAccess(session);
+
   return NextResponse.json({
     authenticated: true,
     user: {
@@ -108,6 +124,10 @@ export async function GET() {
       name: session.name,
       picture: session.picture,
     },
+    role: access.role,
+    canEdit: access.canEdit,
+    canManageMembers: access.canManageMembers,
+    ledgerUserId: access.ledgerUserId,
   });
 }
 

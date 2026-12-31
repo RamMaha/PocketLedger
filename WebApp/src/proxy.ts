@@ -6,9 +6,10 @@ export function proxy(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
   const hasSessionCookie = Boolean(req.cookies.get(SESSION_COOKIE_NAME)?.value);
 
-  // Allow /login through when unauthenticated; if already cookied, send to next or /
+  // Allow /login through when unauthenticated or when flagged as stale by the server
   if (pathname === "/login") {
-    if (!hasSessionCookie) {
+    const isStale = req.nextUrl.searchParams.has("stale");
+    if (!hasSessionCookie || isStale) {
       return NextResponse.next();
     }
     const nextParam = req.nextUrl.searchParams.get("next");
@@ -25,7 +26,7 @@ export function proxy(req: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  // Protected app routes (/, /expenses, etc.)
+  // Protected app routes (/, /expenses, /income, /settings/*)
   if (!hasSessionCookie) {
     const url = req.nextUrl.clone();
     url.pathname = "/login";
@@ -37,5 +38,5 @@ export function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/login", "/expenses/:path*"],
+  matcher: ["/", "/login", "/expenses/:path*", "/income", "/settings/:path*"],
 };
