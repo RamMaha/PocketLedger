@@ -12,6 +12,8 @@ import {
   listAllPermissions,
   resolveLedgerAccess,
 } from "@/lib/sheetsPermissions";
+import { signMobileSessionToken } from "@/lib/mobileToken";
+import { getSessionFromRequest } from "@/lib/requestAuth";
 
 const CreateSessionSchema = z
   .object({
@@ -19,14 +21,45 @@ const CreateSessionSchema = z
   })
   .strict();
 
+const ALLOWED_ORIGINS = new Set([
+  "http://localhost:8081",
+  "http://127.0.0.1:8081",
+  "https://pocket-ledger-repo.vercel.app",
+]);
+
+function withCorsHeaders(req: NextRequest, res: NextResponse): NextResponse {
+  const origin = req.headers.get("origin");
+  if (origin && ALLOWED_ORIGINS.has(origin)) {
+    res.headers.set("Access-Control-Allow-Origin", origin);
+    res.headers.set("Vary", "Origin");
+  }
+  res.headers.set(
+    "Access-Control-Allow-Methods",
+    "GET,POST,PATCH,DELETE,OPTIONS",
+  );
+  res.headers.set(
+    "Access-Control-Allow-Headers",
+    "Content-Type,Authorization,x-client",
+  );
+  res.headers.set("Access-Control-Max-Age", "86400");
+  return res;
+}
+
+export async function OPTIONS(req: NextRequest) {
+  return withCorsHeaders(req, new NextResponse(null, { status: 204 }));
+}
+
 export async function POST(req: NextRequest) {
   const parsed = CreateSessionSchema.safeParse(
     await req.json().catch(() => null),
   );
   if (!parsed.success) {
-    return NextResponse.json(
-      { error: "Invalid credential payload" },
-      { status: 400 },
+    return withCorsHeaders(
+      req,
+      NextResponse.json(
+        { error: "Invalid credential payload" },
+        { status: 400 },
+      ),
     );
   }
 
@@ -34,16 +67,22 @@ export async function POST(req: NextRequest) {
   try {
     profile = await verifyGoogleIdToken(parsed.data.credential);
   } catch {
-    return NextResponse.json(
-      { error: "Google token verification failed" },
-      { status: 401 },
+    return withCorsHeaders(
+      req,
+      NextResponse.json(
+        { error: "Google token verification failed" },
+        { status: 401 },
+      ),
     );
   }
 
   if (!profile) {
-    return NextResponse.json(
-      { error: "Unverified Google account" },
-      { status: 401 },
+    return withCorsHeaders(
+      req,
+      NextResponse.json(
+        { error: "Unverified Google account" },
+        { status: 401 },
+      ),
     );
   }
 
@@ -59,9 +98,9 @@ export async function POST(req: NextRequest) {
       (p) => p.memberEmail.toLowerCase() === normalizedEmail,
     );
     if (!isSharedMember) {
-      return NextResponse.json(
-        { error: "Account not authorized" },
-        { status: 403 },
+      return withCorsHeaders(
+        req,
+        NextResponse.json({ error: "Account not authorized" }, { status: 403 }),
       );
     }
   }
@@ -89,6 +128,9 @@ export async function POST(req: NextRequest) {
   };
 
   const access = await resolveLedgerAccess(payload);
+  const isMobileClient =
+    req.headers.get("x-client")?.toLowerCase() === "mobile";
+  const mobileAuth = isMobileClient ? signMobileSessionToken(payload) : null;
 
   const res = NextResponse.json({
     authenticated: true,
@@ -102,37 +144,51 @@ export async function POST(req: NextRequest) {
     canEdit: access.canEdit,
     canManageMembers: access.canManageMembers,
     ledgerUserId: access.ledgerUserId,
+    ...(mobileAuth
+      ? {
+          accessToken: mobileAuth.token,
+          expiresAtMs: mobileAuth.expiresAtMs,
+        }
+      : {}),
   });
 
-  attachSessionCookie(res, payload, SESSION_TTL_SEC);
-  return res;
+  if (!isMobileClient) {
+    attachSessionCookie(res, payload, SESSION_TTL_SEC);
+  }
+  return withCorsHeaders(req, res);
 }
 
-export async function GET() {
-  const session = await getAuthSessionFromCookie();
+export async function GET(req: NextRequest) {
+  const session = await getSessionFromRequest(req);
   if (!session) {
-    return NextResponse.json({ authenticated: false }, { status: 401 });
+    return withCorsHeaders(
+      req,
+      NextResponse.json({ authenticated: false }, { status: 401 }),
+    );
   }
 
   const access = await resolveLedgerAccess(session);
 
-  return NextResponse.json({
-    authenticated: true,
-    user: {
-      userId: session.userId,
-      email: session.email,
-      name: session.name,
-      picture: session.picture,
-    },
-    role: access.role,
-    canEdit: access.canEdit,
-    canManageMembers: access.canManageMembers,
-    ledgerUserId: access.ledgerUserId,
-  });
+  return withCorsHeaders(
+    req,
+    NextResponse.json({
+      authenticated: true,
+      user: {
+        userId: session.userId,
+        email: session.email,
+        name: session.name,
+        picture: session.picture,
+      },
+      role: access.role,
+      canEdit: access.canEdit,
+      canManageMembers: access.canManageMembers,
+      ledgerUserId: access.ledgerUserId,
+    }),
+  );
 }
 
-export async function DELETE() {
+export async function DELETE(req: NextRequest) {
   const res = NextResponse.json({ authenticated: false });
   clearSessionCookie(res);
-  return res;
+  return withCorsHeaders(req, res);
 }
