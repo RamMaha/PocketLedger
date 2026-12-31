@@ -1,6 +1,5 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthSessionFromCache, SESSION_COOKIE_NAME } from "@/lib/authCache";
 import {
   ALLOWED_RECEIPT_MIME_TYPES,
   MAX_RECEIPT_BYTES,
@@ -13,6 +12,7 @@ import {
   type ExpenseRecord,
 } from "@/lib/sheetsExpenses";
 import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
+import { getSessionFromRequest } from "@/lib/requestAuth";
 
 function computeUserEtag(
   userId: string,
@@ -76,17 +76,9 @@ async function getUserExpensesByRevision(
 }
 
 export async function GET(req: NextRequest) {
-  const sessionId = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  if (!sessionId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const session = await getAuthSessionFromCache();
+  const session = await getSessionFromRequest(req);
   if (!session) {
-    return NextResponse.json(
-      { error: "Session expired or invalid" },
-      { status: 401 },
-    );
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const spreadsheetId = process.env.GOOGLE_SHEET_ID;
@@ -177,30 +169,52 @@ type CreateExpenseBody = {
   receipt?: File | null;
 };
 
+type FormDataLike = {
+  get(name: string): FormDataEntryValue | null;
+};
+
+async function parseMultipartFields(req: NextRequest): Promise<{
+  fields: Record<string, string | undefined>;
+  receipt: File | null;
+}> {
+  const formData = (await req.formData()) as unknown as FormDataLike;
+  const getString = (key: string): string | undefined => {
+    const val = formData.get(key);
+    return typeof val === "string" ? val : undefined;
+  };
+  const receiptEntry = formData.get("receipt");
+  const receipt =
+    receiptEntry instanceof File && receiptEntry.size > 0 ? receiptEntry : null;
+
+  return {
+    receipt,
+    fields: {
+      amount: getString("amount"),
+      currency: getString("currency"),
+      category: getString("category"),
+      merchant: getString("merchant"),
+      note: getString("note"),
+      date: getString("date"),
+      paymentMethod: getString("paymentMethod"),
+      removeReceipt: getString("removeReceipt"),
+    },
+  };
+}
+
 async function parseCreatePayload(
   req: NextRequest,
 ): Promise<CreateExpenseBody> {
   const contentType = req.headers.get("content-type") ?? "";
   if (contentType.includes("multipart/form-data")) {
-    const formData = await req.formData();
-    const getString = (key: string): string | undefined => {
-      const val = formData.get(key);
-      return typeof val === "string" ? val : undefined;
-    };
-    const receiptEntry = formData.get("receipt");
-    const receipt =
-      receiptEntry instanceof File && receiptEntry.size > 0
-        ? receiptEntry
-        : null;
-
+    const { fields, receipt } = await parseMultipartFields(req);
     return {
-      amount: getString("amount"),
-      currency: getString("currency"),
-      category: getString("category"),
-      date: getString("date"),
-      merchant: getString("merchant"),
-      paymentMethod: getString("paymentMethod"),
-      note: getString("note"),
+      amount: fields.amount,
+      currency: fields.currency,
+      category: fields.category,
+      date: fields.date,
+      merchant: fields.merchant,
+      paymentMethod: fields.paymentMethod,
+      note: fields.note,
       receipt,
     };
   }
@@ -209,17 +223,9 @@ async function parseCreatePayload(
 }
 
 export async function POST(req: NextRequest) {
-  const sessionId = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  if (!sessionId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const session = await getAuthSessionFromCache();
+  const session = await getSessionFromRequest(req);
   if (!session) {
-    return NextResponse.json(
-      { error: "Session expired or invalid" },
-      { status: 401 },
-    );
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const access = await resolveLedgerAccess(session);
