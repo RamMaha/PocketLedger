@@ -11,10 +11,11 @@ import {
   rowToExpense,
   type ExpenseRecord,
 } from "@/lib/sheetsExpenses";
+import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
 
-const EXPENSES_RANGE = "expenses!A2:P"; // A-P columns for expenses data
+const EXPENSES_RANGE = "expenses!A2:P";
 const META_RANGE = "meta!A2:B2";
-const ROW_WIDTH = 16; // A-P
+const ROW_WIDTH = 16;
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -33,7 +34,7 @@ type PatchExpenseBody = {
 };
 
 type MatchedRow = {
-  sheetRowNumber: number; // 1-based row index in Google Sheets
+  sheetRowNumber: number;
   row: string[];
   expense: ExpenseRecord;
 };
@@ -70,7 +71,8 @@ async function authenticate(req: NextRequest) {
     };
   }
 
-  return { session, sessionId, spreadsheetId };
+  const access = await resolveLedgerAccess(session);
+  return { session, access, sessionId, spreadsheetId };
 }
 
 async function parsePatchPayload(req: NextRequest): Promise<PatchExpenseBody> {
@@ -138,7 +140,7 @@ async function findExpenseRow(
     );
 
     return {
-      sheetRowNumber: i + 2, // A2 is row 2
+      sheetRowNumber: i + 2,
       row: padded,
       expense,
     };
@@ -177,6 +179,13 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
   const auth = await authenticate(req);
   if ("error" in auth) return auth.error;
 
+  if (!auth.access.canEdit) {
+    return NextResponse.json(
+      { error: "View-only access. Cannot modify expenses." },
+      { status: 403 },
+    );
+  }
+
   const { id } = await context.params;
   if (!id?.trim()) {
     return NextResponse.json({ error: "Missing expense id" }, { status: 400 });
@@ -208,11 +217,8 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
   }
 
   try {
-    const match = await findExpenseRow(
-      auth.spreadsheetId,
-      id,
-      auth.session.userId,
-    );
+    const targetUserId = auth.access.ledgerUserId;
+    const match = await findExpenseRow(auth.spreadsheetId, id, targetUserId);
 
     if (!match || normalizeCell(match.row[12])) {
       return NextResponse.json({ error: "Expense not found" }, { status: 404 });
@@ -273,9 +279,8 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
         fileName: body.receipt.name || `receipt-${match.expense.id || id}`,
         mimeType: body.receipt.type,
         expenseId: match.expense.id || id,
-        userId: auth.session.userId,
+        userId: targetUserId,
       });
-      // Columns N, O, P (indices 13, 14, 15) — confirm against rowToExpense()
       updatedRow[13] = uploaded.fileId;
       updatedRow[14] = uploaded.mimeType;
       updatedRow[15] = uploaded.name;
@@ -289,7 +294,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     if (!normalizeCell(updatedRow[10])) {
       updatedRow[10] = nowIso.slice(0, 10);
     }
-    updatedRow[11] = nowIso; // updatedAt
+    updatedRow[11] = nowIso;
 
     const sheets = createServiceAccountSheetsClient();
     await sheets.spreadsheets.values.update({
@@ -327,6 +332,13 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
   const auth = await authenticate(req);
   if ("error" in auth) return auth.error;
 
+  if (!auth.access.canEdit) {
+    return NextResponse.json(
+      { error: "View-only access. Cannot delete expenses." },
+      { status: 403 },
+    );
+  }
+
   const { id } = await context.params;
   if (!id?.trim()) {
     return NextResponse.json({ error: "Missing expense id" }, { status: 400 });
@@ -336,7 +348,7 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
     const match = await findExpenseRow(
       auth.spreadsheetId,
       id,
-      auth.session.userId,
+      auth.access.ledgerUserId,
     );
 
     if (!match || normalizeCell(match.row[12])) {
@@ -345,8 +357,8 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
 
     const nowIso = new Date().toISOString();
     const updatedRow = [...match.row];
-    updatedRow[11] = nowIso; // updatedAt
-    updatedRow[12] = nowIso; // deletedAt (soft delete)
+    updatedRow[11] = nowIso;
+    updatedRow[12] = nowIso;
 
     const sheets = createServiceAccountSheetsClient();
     await sheets.spreadsheets.values.update({

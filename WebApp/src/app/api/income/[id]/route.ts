@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthSessionFromCache, SESSION_COOKIE_NAME } from "@/lib/authCache";
 import { bumpSheetRevisionAndInvalidateCache } from "@/lib/sheetRevision";
 import { createServiceAccountSheetsClient } from "@/lib/sheetsExpenses";
+import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
 import type { IncomeEntry } from "@/lib/ledgerSummary";
 
 const INCOME_TAB = process.env.GOOGLE_SHEET_INCOME_TAB || "income";
@@ -36,13 +37,36 @@ function rowToIncome(row: string[]): IncomeEntry {
   };
 }
 
-async function getAuthenticatedUserId(
-  req: NextRequest,
-): Promise<string | null> {
+async function authenticateIncomeItem(req: NextRequest) {
   const sessionId = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  if (!sessionId) return null;
+  if (!sessionId) {
+    return {
+      error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+    };
+  }
+
   const session = await getAuthSessionFromCache();
-  return session?.userId ?? null;
+  if (!session?.userId) {
+    return {
+      error: NextResponse.json(
+        { error: "Session expired or invalid" },
+        { status: 401 },
+      ),
+    };
+  }
+
+  const spreadsheetId = process.env.GOOGLE_SHEET_ID;
+  if (!spreadsheetId) {
+    return {
+      error: NextResponse.json(
+        { error: "Server sheet configuration missing" },
+        { status: 500 },
+      ),
+    };
+  }
+
+  const access = await resolveLedgerAccess(session);
+  return { session, access, spreadsheetId };
 }
 
 async function findIncomeRowIndex(
@@ -69,16 +93,13 @@ export async function PUT(
   req: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
-  const userId = await getAuthenticatedUserId(req);
-  if (!userId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await authenticateIncomeItem(req);
+  if ("error" in auth) return auth.error;
 
-  const spreadsheetId = process.env.GOOGLE_SHEET_ID;
-  if (!spreadsheetId) {
+  if (!auth.access.canEdit) {
     return NextResponse.json(
-      { error: "Server sheet configuration missing" },
-      { status: 500 },
+      { error: "View-only access. Cannot update income entries." },
+      { status: 403 },
     );
   }
 
@@ -127,11 +148,12 @@ export async function PUT(
   }
 
   try {
+    const targetUserId = auth.access.ledgerUserId;
     const sheets = createServiceAccountSheetsClient();
     const match = await findIncomeRowIndex(
       sheets,
-      spreadsheetId,
-      userId,
+      auth.spreadsheetId,
+      targetUserId,
       incomeId,
     );
     if (!match) {
@@ -148,7 +170,7 @@ export async function PUT(
 
     const updatedRow = [
       incomeId,
-      userId,
+      targetUserId,
       date,
       amount.toFixed(2),
       currency,
@@ -159,15 +181,15 @@ export async function PUT(
     ];
 
     await sheets.spreadsheets.values.update({
-      spreadsheetId,
+      spreadsheetId: auth.spreadsheetId,
       range: `${INCOME_TAB}!A${match.rowNumber}:I${match.rowNumber}`,
       valueInputOption: "RAW",
       requestBody: { values: [updatedRow] },
     });
 
     const rev = await bumpSheetRevisionAndInvalidateCache({
-      spreadsheetId,
-      userId,
+      spreadsheetId: auth.spreadsheetId,
+      userId: targetUserId,
       sheets,
     });
 
@@ -188,16 +210,13 @@ export async function DELETE(
   req: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
-  const userId = await getAuthenticatedUserId(req);
-  if (!userId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await authenticateIncomeItem(req);
+  if ("error" in auth) return auth.error;
 
-  const spreadsheetId = process.env.GOOGLE_SHEET_ID;
-  if (!spreadsheetId) {
+  if (!auth.access.canEdit) {
     return NextResponse.json(
-      { error: "Server sheet configuration missing" },
-      { status: 500 },
+      { error: "View-only access. Cannot delete income entries." },
+      { status: 403 },
     );
   }
 
@@ -208,11 +227,12 @@ export async function DELETE(
   }
 
   try {
+    const targetUserId = auth.access.ledgerUserId;
     const sheets = createServiceAccountSheetsClient();
     const match = await findIncomeRowIndex(
       sheets,
-      spreadsheetId,
-      userId,
+      auth.spreadsheetId,
+      targetUserId,
       incomeId,
     );
     if (!match) {
@@ -220,7 +240,7 @@ export async function DELETE(
     }
 
     const meta = await sheets.spreadsheets.get({
-      spreadsheetId,
+      spreadsheetId: auth.spreadsheetId,
       fields: "sheets.properties(sheetId,title)",
     });
     const sheetId = meta.data.sheets?.find(
@@ -229,7 +249,7 @@ export async function DELETE(
 
     if (sheetId !== undefined) {
       await sheets.spreadsheets.batchUpdate({
-        spreadsheetId,
+        spreadsheetId: auth.spreadsheetId,
         requestBody: {
           requests: [
             {
@@ -247,14 +267,14 @@ export async function DELETE(
       });
     } else {
       await sheets.spreadsheets.values.clear({
-        spreadsheetId,
+        spreadsheetId: auth.spreadsheetId,
         range: `${INCOME_TAB}!A${match.rowNumber}:I${match.rowNumber}`,
       });
     }
 
     const rev = await bumpSheetRevisionAndInvalidateCache({
-      spreadsheetId,
-      userId,
+      spreadsheetId: auth.spreadsheetId,
+      userId: targetUserId,
       sheets,
     });
 

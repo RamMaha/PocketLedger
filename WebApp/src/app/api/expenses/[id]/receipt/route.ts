@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Readable } from "node:stream";
 import { checkServerSession } from "@/lib/sessionGuard";
 import { updateExpenseReceiptInSheet } from "@/lib/sheetsExpenses";
+import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
 import { getValidDriveAccessToken } from "@/lib/googleDriveToken";
 import {
   ALLOWED_RECEIPT_MIME_TYPES,
@@ -23,6 +24,14 @@ export async function POST(
   const auth = await checkServerSession();
   if (auth.status !== "authenticated") {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const access = await resolveLedgerAccess(auth.session);
+  if (!access.canEdit) {
+    return NextResponse.json(
+      { error: "View-only access. Cannot upload receipts." },
+      { status: 403 },
+    );
   }
 
   const tokenRes = await getValidDriveAccessToken();
@@ -66,6 +75,7 @@ export async function POST(
 
   const buffer = Buffer.from(await file.arrayBuffer());
   const safeName = sanitizeFileName(file.name);
+  const targetUserId = access.ledgerUserId;
 
   try {
     const uploaded = await uploadReceiptToUserDrive({
@@ -74,12 +84,12 @@ export async function POST(
       fileName: safeName,
       mimeType: file.type,
       expenseId,
-      userId: auth.session.userId,
+      userId: targetUserId,
     });
 
     const { updatedAt } = await updateExpenseReceiptInSheet({
       expenseId,
-      userId: auth.session.userId,
+      userId: targetUserId,
       receiptFileId: uploaded.fileId,
       receiptMimeType: uploaded.mimeType,
       receiptName: uploaded.name,
@@ -132,13 +142,18 @@ export async function GET(
   }
 
   try {
+    const access = await resolveLedgerAccess(auth.session);
     const { meta, stream } = await getUserReceiptStream(
       tokenRes.accessToken,
       fileId,
     );
 
     const ownerId = meta.appProperties?.userId;
-    if (ownerId && ownerId !== auth.session.userId) {
+    if (
+      ownerId &&
+      ownerId !== access.ledgerUserId &&
+      ownerId !== auth.session.userId
+    ) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 

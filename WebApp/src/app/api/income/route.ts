@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthSessionFromCache, SESSION_COOKIE_NAME } from "@/lib/authCache";
 import { bumpSheetRevisionAndInvalidateCache } from "@/lib/sheetRevision";
 import { createServiceAccountSheetsClient } from "@/lib/sheetsExpenses";
+import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
 import type { IncomeEntry } from "@/lib/ledgerSummary";
 
 const INCOME_TAB = process.env.GOOGLE_SHEET_INCOME_TAB || "income";
@@ -37,42 +38,57 @@ function rowToIncome(row: string[]): IncomeEntry {
   };
 }
 
-async function getAuthenticatedUserId(
-  req: NextRequest,
-): Promise<string | null> {
+async function authenticateIncome(req: NextRequest) {
   const sessionId = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  if (!sessionId) return null;
-  const session = await getAuthSessionFromCache();
-  return session?.userId ?? null;
-}
+  if (!sessionId) {
+    return {
+      error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+    };
+  }
 
-export async function GET(req: NextRequest) {
-  const userId = await getAuthenticatedUserId(req);
-  if (!userId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const session = await getAuthSessionFromCache();
+  if (!session?.userId) {
+    return {
+      error: NextResponse.json(
+        { error: "Session expired or invalid" },
+        { status: 401 },
+      ),
+    };
   }
 
   const spreadsheetId = process.env.GOOGLE_SHEET_ID;
   if (!spreadsheetId) {
-    return NextResponse.json(
-      { error: "Server sheet configuration missing" },
-      { status: 500 },
-    );
+    return {
+      error: NextResponse.json(
+        { error: "Server sheet configuration missing" },
+        { status: 500 },
+      ),
+    };
   }
+
+  const access = await resolveLedgerAccess(session);
+  return { session, access, spreadsheetId };
+}
+
+export async function GET(req: NextRequest) {
+  const auth = await authenticateIncome(req);
+  if ("error" in auth) return auth.error;
 
   const month = req.nextUrl.searchParams.get("month")?.trim();
 
   try {
     const sheets = createServiceAccountSheetsClient();
     const res = await sheets.spreadsheets.values.get({
-      spreadsheetId,
+      spreadsheetId: auth.spreadsheetId,
       range: `${INCOME_TAB}!A2:I`,
     });
 
     const rows = (res.data.values ?? []) as string[][];
     const items = rows
       .filter(
-        (row) => (row[0] ?? "").trim() && (row[1] ?? "").trim() === userId,
+        (row) =>
+          (row[0] ?? "").trim() &&
+          (row[1] ?? "").trim() === auth.access.ledgerUserId,
       )
       .map(rowToIncome)
       .filter((item) => (!month ? true : item.date.startsWith(month)))
@@ -92,16 +108,13 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const userId = await getAuthenticatedUserId(req);
-  if (!userId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await authenticateIncome(req);
+  if ("error" in auth) return auth.error;
 
-  const spreadsheetId = process.env.GOOGLE_SHEET_ID;
-  if (!spreadsheetId) {
+  if (!auth.access.canEdit) {
     return NextResponse.json(
-      { error: "Server sheet configuration missing" },
-      { status: 500 },
+      { error: "View-only access. Cannot add income entries." },
+      { status: 403 },
     );
   }
 
@@ -150,10 +163,11 @@ export async function POST(req: NextRequest) {
   const note = sanitizeCell(String(body.note ?? ""));
   const id = crypto.randomUUID();
   const createdAt = new Date().toISOString();
+  const targetUserId = auth.access.ledgerUserId;
 
   const newRow = [
     id,
-    userId,
+    targetUserId,
     date,
     amount.toFixed(2),
     currency,
@@ -166,7 +180,7 @@ export async function POST(req: NextRequest) {
   try {
     const sheets = createServiceAccountSheetsClient();
     await sheets.spreadsheets.values.append({
-      spreadsheetId,
+      spreadsheetId: auth.spreadsheetId,
       range: `${INCOME_TAB}!A:I`,
       valueInputOption: "RAW",
       insertDataOption: "INSERT_ROWS",
@@ -174,8 +188,8 @@ export async function POST(req: NextRequest) {
     });
 
     const rev = await bumpSheetRevisionAndInvalidateCache({
-      spreadsheetId,
-      userId,
+      spreadsheetId: auth.spreadsheetId,
+      userId: targetUserId,
       sheets,
     });
 
