@@ -12,6 +12,7 @@ import {
 } from "@/lib/sheetsExpenses";
 import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
 import { getSessionFromRequest } from "@/lib/requestAuth";
+import { corsJson, handleCorsOptions } from "@/lib/cors";
 
 const EXPENSES_RANGE = "expenses!A2:P";
 const META_RANGE = "meta!A2:B2";
@@ -43,18 +44,23 @@ function normalizeCell(value: unknown): string {
   return String(value ?? "").trim();
 }
 
+export async function OPTIONS(req: NextRequest) {
+  return handleCorsOptions(req);
+}
+
 async function authenticate(req: NextRequest) {
   const session = await getSessionFromRequest(req);
   if (!session) {
     return {
-      error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+      error: corsJson(req, { error: "Unauthorized" }, { status: 401 }),
     };
   }
 
   const spreadsheetId = process.env.GOOGLE_SHEET_ID;
   if (!spreadsheetId) {
     return {
-      error: NextResponse.json(
+      error: corsJson(
+        req,
         { error: "Server sheet configuration missing" },
         { status: 500 },
       ),
@@ -174,7 +180,8 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
   if ("error" in auth) return auth.error;
 
   if (!auth.access.canEdit) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "View-only access. Cannot modify expenses." },
       { status: 403 },
     );
@@ -182,28 +189,27 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
 
   const { id } = await context.params;
   if (!id?.trim()) {
-    return NextResponse.json({ error: "Missing expense id" }, { status: 400 });
+    return corsJson(req, { error: "Missing expense id" }, { status: 400 });
   }
 
   let body: PatchExpenseBody;
   try {
     body = await parsePatchPayload(req);
   } catch {
-    return NextResponse.json(
-      { error: "Invalid request body" },
-      { status: 400 },
-    );
+    return corsJson(req, { error: "Invalid request body" }, { status: 400 });
   }
 
   if (body.receipt) {
     if (body.receipt.size > MAX_RECEIPT_BYTES) {
-      return NextResponse.json(
+      return corsJson(
+        req,
         { error: "Receipt file must be 10 MB or smaller" },
         { status: 400 },
       );
     }
     if (!ALLOWED_RECEIPT_MIME_TYPES.has(body.receipt.type)) {
-      return NextResponse.json(
+      return corsJson(
+        req,
         { error: "Unsupported receipt format. Use JPEG, PNG, WebP, or PDF." },
         { status: 400 },
       );
@@ -215,7 +221,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     const match = await findExpenseRow(auth.spreadsheetId, id, targetUserId);
 
     if (!match || normalizeCell(match.row[12])) {
-      return NextResponse.json({ error: "Expense not found" }, { status: 404 });
+      return corsJson(req, { error: "Expense not found" }, { status: 404 });
     }
 
     const updatedRow = [...match.row];
@@ -223,7 +229,8 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     if (body.amount !== undefined) {
       const parsedAmount = Number(body.amount);
       if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
-        return NextResponse.json(
+        return corsJson(
+          req,
           { error: "Amount must be a non-negative number" },
           { status: 400 },
         );
@@ -256,7 +263,8 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     if (body.receipt) {
       const driveAuth = await getValidDriveAccessToken();
       if (!driveAuth.ok) {
-        return NextResponse.json(
+        return corsJson(
+          req,
           {
             error: "Connect Google Drive to upload receipts.",
             code: "DRIVE_RECONSENT_REQUIRED",
@@ -302,7 +310,8 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
 
     const rev = await bumpRevision(auth.spreadsheetId);
 
-    return NextResponse.json(
+    return corsJson(
+      req,
       {
         rev,
         item: rowToExpense(updatedRow),
@@ -311,7 +320,8 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     );
   } catch (err) {
     console.error("PATCH /api/expenses/[id] failed:", err);
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Failed to update expense" },
       { status: 502 },
     );
@@ -327,7 +337,8 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
   if ("error" in auth) return auth.error;
 
   if (!auth.access.canEdit) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "View-only access. Cannot delete expenses." },
       { status: 403 },
     );
@@ -335,7 +346,7 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
 
   const { id } = await context.params;
   if (!id?.trim()) {
-    return NextResponse.json({ error: "Missing expense id" }, { status: 400 });
+    return corsJson(req, { error: "Missing expense id" }, { status: 400 });
   }
 
   try {
@@ -346,7 +357,7 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
     );
 
     if (!match || normalizeCell(match.row[12])) {
-      return NextResponse.json({ error: "Expense not found" }, { status: 404 });
+      return corsJson(req, { error: "Expense not found" }, { status: 404 });
     }
 
     const nowIso = new Date().toISOString();
@@ -366,7 +377,8 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
 
     const rev = await bumpRevision(auth.spreadsheetId);
 
-    return NextResponse.json(
+    return corsJson(
+      req,
       {
         rev,
         deletedId: match.expense.id || id,
@@ -375,7 +387,8 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
     );
   } catch (err) {
     console.error("DELETE /api/expenses/[id] failed:", err);
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Failed to delete expense" },
       { status: 502 },
     );

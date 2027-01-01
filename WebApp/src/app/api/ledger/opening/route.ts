@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { bumpSheetRevisionAndInvalidateCache } from "@/lib/sheetRevision";
 import { createServiceAccountSheetsClient } from "@/lib/sheetsExpenses";
 import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
 import type { OpeningLedger } from "@/lib/ledgerSummary";
 import { getSessionFromRequest } from "@/lib/requestAuth";
+import { corsJson, handleCorsOptions } from "@/lib/cors";
 
 const OPENING_TAB = process.env.GOOGLE_SHEET_OPENING_TAB || "opening_ledger";
 
@@ -26,18 +27,23 @@ function rowToOpening(row: string[]): OpeningLedger {
   };
 }
 
+export async function OPTIONS(req: NextRequest) {
+  return handleCorsOptions(req);
+}
+
 async function authenticateOpening(req: NextRequest) {
   const session = await getSessionFromRequest(req);
   if (!session) {
     return {
-      error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+      error: corsJson(req, { error: "Unauthorized" }, { status: 401 }),
     };
   }
 
   const spreadsheetId = process.env.GOOGLE_SHEET_ID;
   if (!spreadsheetId) {
     return {
-      error: NextResponse.json(
+      error: corsJson(
+        req,
         { error: "Server sheet configuration missing" },
         { status: 500 },
       ),
@@ -64,13 +70,15 @@ export async function GET(req: NextRequest) {
       (row) => (row[0] ?? "").trim() === auth.access.ledgerUserId,
     );
 
-    return NextResponse.json(
+    return corsJson(
+      req,
       { opening: match ? rowToOpening(match) : null },
       { status: 200, headers: { "Cache-Control": "private, no-store" } },
     );
   } catch (err) {
     console.error("GET /api/ledger/opening failed:", err);
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Failed to load opening ledger" },
       { status: 502 },
     );
@@ -82,7 +90,8 @@ export async function PUT(req: NextRequest) {
   if ("error" in auth) return auth.error;
 
   if (!auth.access.canEdit) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "View-only access. Cannot update opening ledger." },
       { status: 403 },
     );
@@ -98,12 +107,13 @@ export async function PUT(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    return corsJson(req, { error: "Invalid JSON body" }, { status: 400 });
   }
 
   const openingDate = String(body.openingDate ?? "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(openingDate)) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "openingDate must be in YYYY-MM-DD format" },
       { status: 400 },
     );
@@ -112,13 +122,15 @@ export async function PUT(req: NextRequest) {
   const cashOpening = Number(body.cashOpening ?? 0);
   const bankOpening = Number(body.bankOpening ?? 0);
   if (!Number.isFinite(cashOpening) || cashOpening < 0) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "cashOpening must be a non-negative number" },
       { status: 400 },
     );
   }
   if (!Number.isFinite(bankOpening) || bankOpening < 0) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "bankOpening must be a non-negative number" },
       { status: 400 },
     );
@@ -180,13 +192,15 @@ export async function PUT(req: NextRequest) {
       sheets,
     });
 
-    return NextResponse.json(
+    return corsJson(
+      req,
       { rev, opening: rowToOpening(recordRow) },
       { status: 200 },
     );
   } catch (err) {
     console.error("PUT /api/ledger/opening failed:", err);
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Failed to save opening ledger" },
       { status: 502 },
     );

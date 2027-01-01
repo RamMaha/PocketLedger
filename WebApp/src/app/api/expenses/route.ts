@@ -13,6 +13,7 @@ import {
 } from "@/lib/sheetsExpenses";
 import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
 import { getSessionFromRequest } from "@/lib/requestAuth";
+import { corsEmpty, corsJson, handleCorsOptions } from "@/lib/cors";
 
 function computeUserEtag(
   userId: string,
@@ -75,15 +76,20 @@ async function getUserExpensesByRevision(
     });
 }
 
+export async function OPTIONS(req: NextRequest) {
+  return handleCorsOptions(req);
+}
+
 export async function GET(req: NextRequest) {
   const session = await getSessionFromRequest(req);
   if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return corsJson(req, { error: "Unauthorized" }, { status: 401 });
   }
 
   const spreadsheetId = process.env.GOOGLE_SHEET_ID;
   if (!spreadsheetId) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Server sheet configuration missing" },
       { status: 500 },
     );
@@ -98,16 +104,15 @@ export async function GET(req: NextRequest) {
     );
     const etag = computeUserEtag(access.ledgerUserId, rev, items);
 
+    const cacheHeaders = {
+      ETag: etag,
+      "X-Sheet-Rev": rev,
+      "Cache-Control": "private, no-cache",
+      Vary: "Cookie, Authorization, If-None-Match",
+    };
+
     if (matchesIfNoneMatch(req.headers.get("if-none-match"), etag)) {
-      return new NextResponse(null, {
-        status: 304,
-        headers: {
-          ETag: etag,
-          "X-Sheet-Rev": rev,
-          "Cache-Control": "private, no-cache",
-          Vary: "Cookie, If-None-Match",
-        },
-      });
+      return corsEmpty(req, { status: 304, headers: cacheHeaders });
     }
 
     const searchParams = req.nextUrl.searchParams;
@@ -124,26 +129,20 @@ export async function GET(req: NextRequest) {
       return true;
     });
 
-    return NextResponse.json(
+    return corsJson(
+      req,
       {
         rev,
         count: filteredItems.length,
         totalCount: items.length,
         items: filteredItems,
       },
-      {
-        status: 200,
-        headers: {
-          ETag: etag,
-          "X-Sheet-Rev": rev,
-          "Cache-Control": "private, no-cache",
-          Vary: "Cookie, If-None-Match",
-        },
-      },
+      { status: 200, headers: cacheHeaders },
     );
   } catch (err) {
     console.error("GET /api/expenses failed:", err);
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Failed to load expenses from ledger" },
       { status: 502 },
     );
@@ -225,12 +224,13 @@ async function parseCreatePayload(
 export async function POST(req: NextRequest) {
   const session = await getSessionFromRequest(req);
   if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return corsJson(req, { error: "Unauthorized" }, { status: 401 });
   }
 
   const access = await resolveLedgerAccess(session);
   if (!access.canEdit) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "View-only access. Cannot create expenses." },
       { status: 403 },
     );
@@ -238,7 +238,8 @@ export async function POST(req: NextRequest) {
 
   const spreadsheetId = process.env.GOOGLE_SHEET_ID;
   if (!spreadsheetId) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Server sheet configuration missing" },
       { status: 500 },
     );
@@ -248,21 +249,20 @@ export async function POST(req: NextRequest) {
   try {
     body = await parseCreatePayload(req);
   } catch {
-    return NextResponse.json(
-      { error: "Invalid request body" },
-      { status: 400 },
-    );
+    return corsJson(req, { error: "Invalid request body" }, { status: 400 });
   }
 
   if (body.receipt) {
     if (body.receipt.size > MAX_RECEIPT_BYTES) {
-      return NextResponse.json(
+      return corsJson(
+        req,
         { error: "Receipt file must be 10 MB or smaller" },
         { status: 400 },
       );
     }
     if (!ALLOWED_RECEIPT_MIME_TYPES.has(body.receipt.type)) {
-      return NextResponse.json(
+      return corsJson(
+        req,
         { error: "Unsupported receipt format. Use JPEG, PNG, WebP, or PDF." },
         { status: 400 },
       );
@@ -271,7 +271,8 @@ export async function POST(req: NextRequest) {
 
   const amount = Number(body.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Amount must be a positive number" },
       { status: 400 },
     );
@@ -279,15 +280,13 @@ export async function POST(req: NextRequest) {
 
   const category = sanitizeSheetCell(String(body.category ?? ""));
   if (!category) {
-    return NextResponse.json(
-      { error: "Category is required" },
-      { status: 400 },
-    );
+    return corsJson(req, { error: "Category is required" }, { status: 400 });
   }
 
   const date = String(body.date ?? "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Date must be in YYYY-MM-DD format" },
       { status: 400 },
     );
@@ -313,7 +312,8 @@ export async function POST(req: NextRequest) {
   if (body.receipt) {
     const driveAuth = await getValidDriveAccessToken();
     if (!driveAuth.ok) {
-      return NextResponse.json(
+      return corsJson(
+        req,
         {
           error: "Connect Google Drive to upload receipts.",
           code: "DRIVE_RECONSENT_REQUIRED",
@@ -338,7 +338,8 @@ export async function POST(req: NextRequest) {
       receiptName = uploaded.name;
     } catch (err) {
       console.error("POST /api/expenses receipt upload failed:", err);
-      return NextResponse.json(
+      return corsJson(
+        req,
         { error: "Failed to upload receipt attachment" },
         { status: 502 },
       );
@@ -346,22 +347,22 @@ export async function POST(req: NextRequest) {
   }
 
   const newRow = [
-    id, // A: id
-    targetUserId, // B: userId
-    amount.toFixed(2), // C: amount
-    currency, // D: currency
-    category, // E: category
-    merchant, // F: merchant
-    note, // G: note
-    date, // H: date
-    paymentMethod, // I: paymentMethod
-    id, // J: clientRequestId
-    nowIso, // K: createdAt
-    nowIso, // L: updatedAt
-    "", // M: deletedAt
-    receiptFileId, // N: receiptFileId
-    receiptMimeType, // O: receiptMimeType
-    receiptName, // P: receiptName
+    id,
+    targetUserId,
+    amount.toFixed(2),
+    currency,
+    category,
+    merchant,
+    note,
+    date,
+    paymentMethod,
+    id,
+    nowIso,
+    nowIso,
+    "",
+    receiptFileId,
+    receiptMimeType,
+    receiptName,
   ];
 
   try {
@@ -393,7 +394,8 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    return NextResponse.json(
+    return corsJson(
+      req,
       {
         rev: nextRev,
         item: rowToExpense(newRow),
@@ -402,7 +404,8 @@ export async function POST(req: NextRequest) {
     );
   } catch (err) {
     console.error("POST /api/expenses failed:", err);
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Failed to save expense to ledger" },
       { status: 502 },
     );
