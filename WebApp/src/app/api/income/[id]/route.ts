@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { bumpSheetRevisionAndInvalidateCache } from "@/lib/sheetRevision";
 import { createServiceAccountSheetsClient } from "@/lib/sheetsExpenses";
 import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
 import type { IncomeEntry } from "@/lib/ledgerSummary";
 import { getSessionFromRequest } from "@/lib/requestAuth";
+import { corsJson, handleCorsOptions } from "@/lib/cors";
 
 const INCOME_TAB = process.env.GOOGLE_SHEET_INCOME_TAB || "income";
 
@@ -37,18 +38,23 @@ function rowToIncome(row: string[]): IncomeEntry {
   };
 }
 
+export async function OPTIONS(req: NextRequest) {
+  return handleCorsOptions(req);
+}
+
 async function authenticateIncomeItem(req: NextRequest) {
   const session = await getSessionFromRequest(req);
   if (!session) {
     return {
-      error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+      error: corsJson(req, { error: "Unauthorized" }, { status: 401 }),
     };
   }
 
   const spreadsheetId = process.env.GOOGLE_SHEET_ID;
   if (!spreadsheetId) {
     return {
-      error: NextResponse.json(
+      error: corsJson(
+        req,
         { error: "Server sheet configuration missing" },
         { status: 500 },
       ),
@@ -87,7 +93,8 @@ export async function PUT(
   if ("error" in auth) return auth.error;
 
   if (!auth.access.canEdit) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "View-only access. Cannot update income entries." },
       { status: 403 },
     );
@@ -96,7 +103,7 @@ export async function PUT(
   const { id } = await context.params;
   const incomeId = decodeURIComponent(id).trim();
   if (!incomeId) {
-    return NextResponse.json({ error: "Missing income id" }, { status: 400 });
+    return corsJson(req, { error: "Missing income id" }, { status: 400 });
   }
 
   let body: {
@@ -110,12 +117,13 @@ export async function PUT(
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    return corsJson(req, { error: "Invalid JSON body" }, { status: 400 });
   }
 
   const date = String(body.date ?? "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "date must be in YYYY-MM-DD format" },
       { status: 400 },
     );
@@ -123,7 +131,8 @@ export async function PUT(
 
   const amount = Number(body.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "amount must be a positive number" },
       { status: 400 },
     );
@@ -131,7 +140,8 @@ export async function PUT(
 
   const accountType = normalizeAccountType(body.accountType);
   if (!accountType) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "accountType must be 'Cash' or 'Bank'" },
       { status: 400 },
     );
@@ -147,7 +157,7 @@ export async function PUT(
       incomeId,
     );
     if (!match) {
-      return NextResponse.json({ error: "Income not found" }, { status: 404 });
+      return corsJson(req, { error: "Income not found" }, { status: 404 });
     }
 
     const currency =
@@ -183,13 +193,15 @@ export async function PUT(
       sheets,
     });
 
-    return NextResponse.json(
+    return corsJson(
+      req,
       { rev, item: rowToIncome(updatedRow) },
       { status: 200 },
     );
   } catch (err) {
     console.error("PUT /api/income/[id] failed:", err);
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Failed to update income entry" },
       { status: 502 },
     );
@@ -204,7 +216,8 @@ export async function DELETE(
   if ("error" in auth) return auth.error;
 
   if (!auth.access.canEdit) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "View-only access. Cannot delete income entries." },
       { status: 403 },
     );
@@ -213,7 +226,7 @@ export async function DELETE(
   const { id } = await context.params;
   const incomeId = decodeURIComponent(id).trim();
   if (!incomeId) {
-    return NextResponse.json({ error: "Missing income id" }, { status: 400 });
+    return corsJson(req, { error: "Missing income id" }, { status: 400 });
   }
 
   try {
@@ -226,7 +239,7 @@ export async function DELETE(
       incomeId,
     );
     if (!match) {
-      return NextResponse.json({ error: "Income not found" }, { status: 404 });
+      return corsJson(req, { error: "Income not found" }, { status: 404 });
     }
 
     const meta = await sheets.spreadsheets.get({
@@ -268,10 +281,11 @@ export async function DELETE(
       sheets,
     });
 
-    return NextResponse.json({ rev, deletedId: incomeId }, { status: 200 });
+    return corsJson(req, { rev, deletedId: incomeId }, { status: 200 });
   } catch (err) {
     console.error("DELETE /api/income/[id] failed:", err);
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Failed to delete income entry" },
       { status: 502 },
     );

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Readable } from "node:stream";
-import { checkServerSession } from "@/lib/sessionGuard";
+import { getSessionFromRequest } from "@/lib/requestAuth";
 import { updateExpenseReceiptInSheet } from "@/lib/sheetsExpenses";
 import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
 import { getValidDriveAccessToken } from "@/lib/googleDriveToken";
@@ -10,6 +10,7 @@ import {
   getUserReceiptStream,
   uploadReceiptToUserDrive,
 } from "@/lib/driveReceipts";
+import { corsJson, handleCorsOptions, withCorsHeaders } from "@/lib/cors";
 
 const DRIVE_AUTH_URL = "/api/auth/google/drive?returnTo=/expenses";
 
@@ -17,18 +18,23 @@ function sanitizeFileName(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, "_") || "receipt";
 }
 
+export async function OPTIONS(req: NextRequest) {
+  return handleCorsOptions(req);
+}
+
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
-  const auth = await checkServerSession();
-  if (auth.status !== "authenticated") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const session = await getSessionFromRequest(req);
+  if (!session) {
+    return corsJson(req, { error: "Unauthorized" }, { status: 401 });
   }
 
-  const access = await resolveLedgerAccess(auth.session);
+  const access = await resolveLedgerAccess(session);
   if (!access.canEdit) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "View-only access. Cannot upload receipts." },
       { status: 403 },
     );
@@ -36,7 +42,8 @@ export async function POST(
 
   const tokenRes = await getValidDriveAccessToken();
   if (!tokenRes.ok) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       {
         error: "Connect Google Drive to upload receipts.",
         code: "DRIVE_RECONSENT_REQUIRED",
@@ -53,21 +60,24 @@ export async function POST(
   const file = formData?.get("file");
 
   if (!(file instanceof File)) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Missing multipart file field 'file'" },
       { status: 400 },
     );
   }
 
   if (!ALLOWED_RECEIPT_MIME_TYPES.has(file.type)) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Unsupported file type. Use JPG, PNG, WEBP, or PDF." },
       { status: 415 },
     );
   }
 
   if (file.size <= 0 || file.size > MAX_RECEIPT_BYTES) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "File must be between 1 byte and 10 MB." },
       { status: 400 },
     );
@@ -95,7 +105,8 @@ export async function POST(
       receiptName: uploaded.name,
     });
 
-    return NextResponse.json(
+    return corsJson(
+      req,
       {
         expenseId,
         receiptFileId: uploaded.fileId,
@@ -108,7 +119,7 @@ export async function POST(
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to upload receipt";
-    return NextResponse.json({ error: message }, { status: 502 });
+    return corsJson(req, { error: message }, { status: 502 });
   }
 }
 
@@ -117,19 +128,20 @@ export async function GET(
   context: { params: Promise<{ id: string }> },
 ) {
   void context;
-  const auth = await checkServerSession();
-  if (auth.status !== "authenticated") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const session = await getSessionFromRequest(req);
+  if (!session) {
+    return corsJson(req, { error: "Unauthorized" }, { status: 401 });
   }
 
   const fileId = req.nextUrl.searchParams.get("fileId")?.trim();
   if (!fileId) {
-    return NextResponse.json({ error: "Missing fileId" }, { status: 400 });
+    return corsJson(req, { error: "Missing fileId" }, { status: 400 });
   }
 
   const tokenRes = await getValidDriveAccessToken();
   if (!tokenRes.ok) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       {
         error: "Connect Google Drive to view receipts.",
         code: "DRIVE_RECONSENT_REQUIRED",
@@ -142,7 +154,7 @@ export async function GET(
   }
 
   try {
-    const access = await resolveLedgerAccess(auth.session);
+    const access = await resolveLedgerAccess(session);
     const { meta, stream } = await getUserReceiptStream(
       tokenRes.accessToken,
       fileId,
@@ -152,9 +164,9 @@ export async function GET(
     if (
       ownerId &&
       ownerId !== access.ledgerUserId &&
-      ownerId !== auth.session.userId
+      ownerId !== session.userId
     ) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      return corsJson(req, { error: "Forbidden" }, { status: 403 });
     }
 
     const mimeType = meta.mimeType || "application/octet-stream";
@@ -166,7 +178,7 @@ export async function GET(
 
     const webStream = Readable.toWeb(stream) as ReadableStream<Uint8Array>;
 
-    return new NextResponse(webStream, {
+    const res = new NextResponse(webStream, {
       status: 200,
       headers: {
         "Content-Type": mimeType,
@@ -174,9 +186,10 @@ export async function GET(
         "Cache-Control": "private, max-age=300",
       },
     });
+    return withCorsHeaders(req, res);
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to fetch receipt";
-    return NextResponse.json({ error: message }, { status: 502 });
+    return corsJson(req, { error: message }, { status: 502 });
   }
 }

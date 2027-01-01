@@ -1,36 +1,41 @@
-import { NextRequest, NextResponse } from "next/server";
-import { checkServerSession } from "@/lib/sessionGuard";
+import { NextRequest } from "next/server";
+import { getSessionFromRequest } from "@/lib/requestAuth";
 import {
   listMembersForOwner,
   removePermission,
   resolveLedgerAccess,
   upsertPermission,
 } from "@/lib/sheetsPermissions";
+import { corsJson, handleCorsOptions } from "@/lib/cors";
 
-export async function GET() {
-  const auth = await checkServerSession();
-  if (auth.status !== "authenticated") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+export async function OPTIONS(req: NextRequest) {
+  return handleCorsOptions(req);
+}
+
+export async function GET(req: NextRequest) {
+  const session = await getSessionFromRequest(req);
+  if (!session) {
+    return corsJson(req, { error: "Unauthorized" }, { status: 401 });
   }
 
-  const access = await resolveLedgerAccess(auth.session);
+  const access = await resolveLedgerAccess(session);
   if (!access.canManageMembers) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return corsJson(req, { error: "Forbidden" }, { status: 403 });
   }
 
-  const members = await listMembersForOwner(auth.session.userId);
-  return NextResponse.json({ members });
+  const members = await listMembersForOwner(session.userId);
+  return corsJson(req, { members }, { status: 200 });
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await checkServerSession();
-  if (auth.status !== "authenticated") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const session = await getSessionFromRequest(req);
+  if (!session) {
+    return corsJson(req, { error: "Unauthorized" }, { status: 401 });
   }
 
-  const access = await resolveLedgerAccess(auth.session);
+  const access = await resolveLedgerAccess(session);
   if (!access.canManageMembers) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return corsJson(req, { error: "Forbidden" }, { status: 403 });
   }
 
   const body = (await req.json().catch(() => ({}))) as {
@@ -46,59 +51,63 @@ export async function POST(req: NextRequest) {
         : null;
 
   if (!email || !email.includes("@")) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Enter a valid Google email." },
       { status: 400 },
     );
   }
   if (!role) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Role must be editor or viewer." },
       { status: 400 },
     );
   }
-  if (email === (auth.session.email ?? "").trim().toLowerCase()) {
-    return NextResponse.json(
+  if (email === (session.email ?? "").trim().toLowerCase()) {
+    return corsJson(
+      req,
       { error: "You are already the owner." },
       { status: 400 },
     );
   }
 
   const entry = await upsertPermission({
-    ownerUserId: auth.session.userId,
+    ownerUserId: session.userId,
     memberEmail: email,
     role,
-    addedBy: auth.session.email ?? auth.session.userId,
+    addedBy: session.email ?? session.userId,
   });
 
-  return NextResponse.json({ member: entry }, { status: 201 });
+  return corsJson(req, { member: entry }, { status: 201 });
 }
 
 export async function DELETE(req: NextRequest) {
-  const auth = await checkServerSession();
-  if (auth.status !== "authenticated") {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const session = await getSessionFromRequest(req);
+  if (!session) {
+    return corsJson(req, { error: "Unauthorized" }, { status: 401 });
   }
 
-  const access = await resolveLedgerAccess(auth.session);
+  const access = await resolveLedgerAccess(session);
   if (!access.canManageMembers) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return corsJson(req, { error: "Forbidden" }, { status: 403 });
   }
 
   const email = (req.nextUrl.searchParams.get("email") ?? "")
     .trim()
     .toLowerCase();
   if (!email) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Missing email query parameter." },
       { status: 400 },
     );
   }
 
-  const removed = await removePermission(auth.session.userId, email);
+  const removed = await removePermission(session.userId, email);
   if (!removed) {
-    return NextResponse.json({ error: "Member not found." }, { status: 404 });
+    return corsJson(req, { error: "Member not found." }, { status: 404 });
   }
 
-  return NextResponse.json({ removed: true, email });
+  return corsJson(req, { removed: true, email }, { status: 200 });
 }
