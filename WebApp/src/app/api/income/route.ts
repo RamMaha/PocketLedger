@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { bumpSheetRevisionAndInvalidateCache } from "@/lib/sheetRevision";
 import { createServiceAccountSheetsClient } from "@/lib/sheetsExpenses";
 import { resolveLedgerAccess } from "@/lib/sheetsPermissions";
 import type { IncomeEntry } from "@/lib/ledgerSummary";
 import { getSessionFromRequest } from "@/lib/requestAuth";
+import { corsJson, handleCorsOptions } from "@/lib/cors";
 
 const INCOME_TAB = process.env.GOOGLE_SHEET_INCOME_TAB || "income";
 
@@ -38,18 +39,23 @@ function rowToIncome(row: string[]): IncomeEntry {
   };
 }
 
+export async function OPTIONS(req: NextRequest) {
+  return handleCorsOptions(req);
+}
+
 async function authenticateIncome(req: NextRequest) {
   const session = await getSessionFromRequest(req);
   if (!session) {
     return {
-      error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+      error: corsJson(req, { error: "Unauthorized" }, { status: 401 }),
     };
   }
 
   const spreadsheetId = process.env.GOOGLE_SHEET_ID;
   if (!spreadsheetId) {
     return {
-      error: NextResponse.json(
+      error: corsJson(
+        req,
         { error: "Server sheet configuration missing" },
         { status: 500 },
       ),
@@ -84,13 +90,15 @@ export async function GET(req: NextRequest) {
       .filter((item) => (!month ? true : item.date.startsWith(month)))
       .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 
-    return NextResponse.json(
+    return corsJson(
+      req,
       { count: items.length, items },
       { status: 200, headers: { "Cache-Control": "private, no-store" } },
     );
   } catch (err) {
     console.error("GET /api/income failed:", err);
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Failed to load income entries" },
       { status: 502 },
     );
@@ -102,7 +110,8 @@ export async function POST(req: NextRequest) {
   if ("error" in auth) return auth.error;
 
   if (!auth.access.canEdit) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "View-only access. Cannot add income entries." },
       { status: 403 },
     );
@@ -120,12 +129,13 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    return corsJson(req, { error: "Invalid JSON body" }, { status: 400 });
   }
 
   const date = String(body.date ?? "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "date must be in YYYY-MM-DD format" },
       { status: 400 },
     );
@@ -133,7 +143,8 @@ export async function POST(req: NextRequest) {
 
   const amount = Number(body.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "amount must be a positive number" },
       { status: 400 },
     );
@@ -141,7 +152,8 @@ export async function POST(req: NextRequest) {
 
   const accountType = normalizeAccountType(body.accountType);
   if (!accountType) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "accountType must be 'Cash' or 'Bank'" },
       { status: 400 },
     );
@@ -183,13 +195,11 @@ export async function POST(req: NextRequest) {
       sheets,
     });
 
-    return NextResponse.json(
-      { rev, item: rowToIncome(newRow) },
-      { status: 201 },
-    );
+    return corsJson(req, { rev, item: rowToIncome(newRow) }, { status: 201 });
   } catch (err) {
     console.error("POST /api/income failed:", err);
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "Failed to save income entry" },
       { status: 502 },
     );

@@ -5,8 +5,13 @@ import {
   type CachedAuthSession,
 } from "@/lib/authCache";
 import { DRIVE_STATE_COOKIE_NAME } from "../route";
+import { handleCorsOptions, withCorsHeaders } from "@/lib/cors";
 
 type SessionWithDriveRefresh = CachedAuthSession;
+
+export async function OPTIONS(req: NextRequest) {
+  return handleCorsOptions(req);
+}
 
 export async function GET(req: NextRequest) {
   const origin = process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin;
@@ -24,7 +29,7 @@ export async function GET(req: NextRequest) {
       path: "/api/auth/google/drive/callback",
       maxAge: 0,
     });
-    return res;
+    return withCorsHeaders(req, res);
   };
 
   if (!code || !state || !rawCookie) {
@@ -96,5 +101,5 @@ export async function GET(req: NextRequest) {
 
   const res = clearAndRedirect(target);
   attachSessionCookie(res, updated);
-  return res;
+  return withCorsHeaders(req, res);
 }
