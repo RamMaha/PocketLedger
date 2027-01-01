@@ -14,7 +14,7 @@ import {
 } from "@/lib/sheetsPermissions";
 import { signMobileSessionToken } from "@/lib/mobileToken";
 import { getSessionFromRequest } from "@/lib/requestAuth";
-import { corsJson, handleCorsOptions } from "@/lib/cors";
+import { corsJson, handleCorsOptions, withCorsHeaders } from "@/lib/cors";
 
 const CreateSessionSchema = z
   .object({
@@ -128,7 +128,7 @@ export async function POST(req: NextRequest) {
     if (!isMobileClient) {
       attachSessionCookie(res, payload, SESSION_TTL_SEC);
     }
-    return corsJson(req, await res.json(), { status: res.status });
+    return withCorsHeaders(req, res);
   } catch (err) {
     console.error("POST /api/auth/session failed:", err);
     return corsJson(req, { error: "Internal session error" }, { status: 500 });
@@ -161,5 +161,5 @@ export async function GET(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   const res = NextResponse.json({ authenticated: false });
   clearSessionCookie(res);
-  return corsJson(req, { authenticated: false }, { status: 200 });
+  return withCorsHeaders(req, res);
 }
