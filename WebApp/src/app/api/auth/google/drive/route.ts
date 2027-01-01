@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { checkServerSession } from "@/lib/sessionGuard";
+import { getSessionFromRequest } from "@/lib/requestAuth";
+import { corsJson, handleCorsOptions, withCorsHeaders } from "@/lib/cors";
 
 export const DRIVE_STATE_COOKIE_NAME = "el_drive_state";
 
@@ -11,16 +12,22 @@ function safeReturnTo(raw: string | null): string {
   return "/expenses";
 }
 
+export async function OPTIONS(req: NextRequest) {
+  return handleCorsOptions(req);
+}
+
 export async function GET(req: NextRequest) {
-  const auth = await checkServerSession();
-  if (auth.status !== "authenticated") {
-    return NextResponse.redirect(new URL("/login", req.nextUrl.origin));
+  const session = await getSessionFromRequest(req);
+  if (!session) {
+    const res = NextResponse.redirect(new URL("/login", req.nextUrl.origin));
+    return withCorsHeaders(req, res);
   }
 
   const clientId = process.env.GOOGLE_WEB_CLIENT_ID;
   const origin = process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin;
   if (!clientId) {
-    return NextResponse.json(
+    return corsJson(
+      req,
       { error: "GOOGLE_WEB_CLIENT_ID is required" },
       { status: 500 },
     );
@@ -57,5 +64,5 @@ export async function GET(req: NextRequest) {
     },
   );
 
-  return res;
+  return withCorsHeaders(req, res);
 }
