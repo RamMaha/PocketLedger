@@ -516,6 +516,7 @@ export function Dashboard({
     const baseOpeningMonth = extractMonthKeyFromDate(openingDate);
     const baseCashOpening = Number(opening?.cashOpening) || 0;
     const baseBankOpening = Number(opening?.bankOpening) || 0;
+    const isAllMonths = selectedMonth === "all";
 
     const monthlyCashIncomeMap = new Map<string, number>();
     const monthlyBankIncomeMap = new Map<string, number>();
@@ -556,7 +557,7 @@ export function Dashboard({
         }
       }
 
-      const inSelectedPeriod = selectedMonth === "all" || mk === selectedMonth;
+      const inSelectedPeriod = isAllMonths || mk === selectedMonth;
       if (inSelectedPeriod) {
         if (method === "Cash") {
           periodCashExpense += amt;
@@ -572,13 +573,10 @@ export function Dashboard({
     let isCarriedForward = false;
     let carriedFromMonth: string | null = null;
 
-    const targetMonth =
-      selectedMonth === "all" ? currentMonthKey : selectedMonth;
-
-    if (baseOpeningMonth && targetMonth > baseOpeningMonth) {
+    if (!isAllMonths && baseOpeningMonth && selectedMonth > baseOpeningMonth) {
       const monthsToRoll = listMonthKeysBetween(
         baseOpeningMonth,
-        shiftMonthKey(targetMonth, -1),
+        shiftMonthKey(selectedMonth, -1),
       );
 
       let runningCash = baseCashOpening;
@@ -597,17 +595,16 @@ export function Dashboard({
 
       effectiveCashOpening = runningCash;
       effectiveBankOpening = runningBank;
-      effectiveOpeningDate = `${targetMonth}-01`;
+      effectiveOpeningDate = `${selectedMonth}-01`;
       isCarriedForward = true;
-      carriedFromMonth = shiftMonthKey(targetMonth, -1);
+      carriedFromMonth = shiftMonthKey(selectedMonth, -1);
     }
 
-    const periodIncomes =
-      selectedMonth === "all"
-        ? incomes
-        : incomes.filter(
-            (i) => extractMonthKeyFromDate(i.date) === selectedMonth,
-          );
+    const periodIncomes = isAllMonths
+      ? incomes
+      : incomes.filter(
+          (i) => extractMonthKeyFromDate(i.date) === selectedMonth,
+        );
 
     const monthlyCashIncome = periodIncomes
       .filter((i) => i.accountType === "Cash")
@@ -623,6 +620,8 @@ export function Dashboard({
       effectiveBankOpening + monthlyBankIncome - periodBankExpense;
 
     return {
+      isAllMonths,
+      baseOpeningDate: openingDate || "—",
       openingDate: effectiveOpeningDate,
       isCarriedForward,
       carriedFromMonth,
@@ -637,7 +636,7 @@ export function Dashboard({
       cashInHandNow,
       cashInAccountNow,
     };
-  }, [expenses, incomes, opening, selectedMonth, currentMonthKey]);
+  }, [expenses, incomes, opening, selectedMonth]);
 
   const colorByCategory = useMemo(() => {
     const map = new Map<string, string>();
@@ -850,22 +849,30 @@ export function Dashboard({
 
   const fmtMoney = (n: number) => `${primaryCurrency} ${n.toFixed(2)}`;
 
+  const openingBasisSub = ledgerSummary.isAllMonths
+    ? `Base ${ledgerSummary.baseOpeningDate} (cumulative)`
+    : ledgerSummary.isCarriedForward && ledgerSummary.carriedFromMonth
+      ? `Rolled from ${formatMonthLabel(ledgerSummary.carriedFromMonth)}`
+      : `Base ${ledgerSummary.openingDate}`;
+
   const summaryCards = [
     {
       key: "cash-opening",
       label: "Cash Opening",
       value: fmtMoney(ledgerSummary.cashOpening),
-      sub: "Cash in hand base",
+      sub: openingBasisSub,
     },
     {
       key: "bank-opening",
       label: "Bank Opening",
       value: fmtMoney(ledgerSummary.bankOpening),
-      sub: "Account base",
+      sub: openingBasisSub,
     },
     {
       key: "monthly-income",
-      label: "Monthly Income (Cash / Bank)",
+      label: ledgerSummary.isAllMonths
+        ? "Total Income (Cash / Bank)"
+        : "Monthly Income (Cash / Bank)",
       value: fmtMoney(ledgerSummary.monthlyIncomeTotal),
       sub: `Cash ${fmtMoney(ledgerSummary.monthlyCashIncome)} · Bank ${fmtMoney(ledgerSummary.monthlyBankIncome)}`,
     },
@@ -873,34 +880,39 @@ export function Dashboard({
       key: "total-expense",
       label: "Total Expense",
       value: fmtMoney(ledgerSummary.totalExpense),
-      sub:
-        ledgerSummary.isCarriedForward && ledgerSummary.carriedFromMonth
-          ? `Rolled from ${formatMonthLabel(ledgerSummary.carriedFromMonth)}`
-          : `Base ${ledgerSummary.openingDate}`,
+      sub: "Sum of all expenses",
     },
     {
       key: "cash-expense",
       label: "Cash",
       value: fmtMoney(ledgerSummary.periodCashExpense),
-      sub: "Cash payment method",
+      sub: "Sum of all cash expenses",
     },
     {
       key: "bank-expense",
       label: "Bank Methods (Combined)",
       value: fmtMoney(ledgerSummary.periodBankExpense),
-      sub: "Transfer + Card + Apple Pay + UPI",
+      sub: "Sum of all other payment method expenses",
     },
     {
       key: "remaining-hand",
       label: "Remaining in Hand",
       value: fmtMoney(ledgerSummary.cashInHandNow),
-      sub: `Opening ${fmtMoney(ledgerSummary.cashOpening)} + Cash Inc ${fmtMoney(ledgerSummary.monthlyCashIncome)}`,
+      sub: ledgerSummary.isAllMonths
+        ? `Base ${fmtMoney(ledgerSummary.cashOpening)} + All Cash Inc ${fmtMoney(ledgerSummary.monthlyCashIncome)}`
+        : ledgerSummary.isCarriedForward && ledgerSummary.carriedFromMonth
+          ? `Rolled from ${formatMonthLabel(ledgerSummary.carriedFromMonth)} + Cash Inc ${fmtMoney(ledgerSummary.monthlyCashIncome)}`
+          : `Opening ${fmtMoney(ledgerSummary.cashOpening)} + Cash Inc ${fmtMoney(ledgerSummary.monthlyCashIncome)}`,
     },
     {
       key: "remaining-bank",
       label: "Remaining in Bank Account",
       value: fmtMoney(ledgerSummary.cashInAccountNow),
-      sub: `Opening ${fmtMoney(ledgerSummary.bankOpening)} + Bank Inc ${fmtMoney(ledgerSummary.monthlyBankIncome)}`,
+      sub: ledgerSummary.isAllMonths
+        ? `Base ${fmtMoney(ledgerSummary.bankOpening)} + All Bank Inc ${fmtMoney(ledgerSummary.monthlyBankIncome)}`
+        : ledgerSummary.isCarriedForward && ledgerSummary.carriedFromMonth
+          ? `Rolled from ${formatMonthLabel(ledgerSummary.carriedFromMonth)} + Bank Inc ${fmtMoney(ledgerSummary.monthlyBankIncome)}`
+          : `Opening ${fmtMoney(ledgerSummary.bankOpening)} + Bank Inc ${fmtMoney(ledgerSummary.monthlyBankIncome)}`,
     },
   ];
 
